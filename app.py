@@ -1,4 +1,8 @@
 import os
+import urllib.parse
+import requests
+import folium
+from streamlit_folium import st_folium
 import streamlit as st
 from openai import OpenAI
 from riga_transit_data import RIGA_TRANSIT_KNOWLEDGE
@@ -11,7 +15,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Eye-Catching Custom CSS (Riga Crimson, Baltic Cyan & Amber Glow) ---
+# --- Custom CSS ---
 st.markdown("""
 <style>
     .stApp {
@@ -84,7 +88,6 @@ st.markdown("""
         margin-top: 4px;
         font-weight: 600;
     }
-
     div.stButton > button {
         background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
         color: #f8fafc;
@@ -119,6 +122,97 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# --- Verified Coordinates for Key Riga & Latvia Transit Hubs ---
+HUB_COORDS = {
+    "Riga Airport (RIX)": (56.9236, 23.9711),
+    "Rīgas Pasažieru stacija (Central Station)": (56.9465, 24.1215),
+    "Vecrīga (Old Town)": (56.9496, 24.1052),
+    "Centrāltirgus (Central Market)": (56.9438, 24.1153),
+    "Jugla": (56.9856, 24.2528),
+    "Imanta": (56.9585, 24.0114),
+    "Latgale Suburb (Maskavas forštate)": (56.9355, 24.1485),
+    "Majori (Jūrmala)": (56.9736, 23.7963),
+    "Sigulda": (57.1537, 24.8598),
+    "Jelgava": (56.6511, 23.7214),
+}
+
+@st.cache_data(ttl=3600)
+def geocode_place(place_name: str):
+    """Look up coordinates from preset hubs or OpenStreetMap Nominatim (Latvia)."""
+    if place_name in HUB_COORDS:
+        return HUB_COORDS[place_name]
+    try:
+        url = "https://nominatim.openstreetmap.org/search"
+        params = {"q": f"{place_name}, Latvia", "format": "json", "limit": 1}
+        headers = {"User-Agent": "RigaCommuteAI/1.0"}
+        res = requests.get(url, params=params, headers=headers, timeout=5)
+        data = res.json()
+        if data:
+            return (float(data[0]["lat"]), float(data[0]["lon"]))
+    except Exception:
+        pass
+    return None
+
+@st.cache_data(ttl=3600)
+def get_route_geometry(start_coords, end_coords):
+    """Fetch street/corridor route polyline and distance from OSRM."""
+    try:
+        url = (
+            f"https://router.project-osrm.org/route/v1/driving/"
+            f"{start_coords[1]},{start_coords[0]};{end_coords[1]},{end_coords[0]}"
+            f"?overview=full&geometries=geojson"
+        )
+        res = requests.get(url, timeout=5).json()
+        if res.get("routes"):
+            route = res["routes"][0]
+            coords = [(lat, lon) for lon, lat in route["geometry"]["coordinates"]]
+            dist_km = round(route["distance"] / 1000, 1)
+            return coords, dist_km
+    except Exception:
+        pass
+    return [start_coords, end_coords], None
+
+def build_route_map(origin_name: str, dest_name: str):
+    """Create a dark-themed Folium map with origin/destination pins and route line."""
+    start = geocode_place(origin_name)
+    end = geocode_place(dest_name)
+    if not start or not end:
+        return None, None
+
+    path_coords, dist_km = get_route_geometry(start, end)
+    center_lat = (start[0] + end[0]) / 2
+    center_lon = (start[1] + end[1]) / 2
+
+    m = folium.Map(location=[center_lat, center_lon], zoom_start=12, tiles="CartoDB dark_matter")
+
+    # Origin Pin (Cyan/Green)
+    folium.Marker(
+        start,
+        popup=f"<b>Start:</b> {origin_name}",
+        tooltip=f"📍 Start: {origin_name}",
+        icon=folium.Icon(color="green", icon="play", prefix="fa"),
+    ).add_to(m)
+
+    # Destination Pin (Crimson)
+    folium.Marker(
+        end,
+        popup=f"<b>Destination:</b> {dest_name}",
+        tooltip=f"🏁 Destination: {dest_name}",
+        icon=folium.Icon(color="red", icon="flag-checkered", prefix="fa"),
+    ).add_to(m)
+
+    # Glowing Route Line
+    folium.PolyLine(
+        path_coords,
+        color="#38bdf8",
+        weight=5,
+        opacity=0.9,
+        tooltip=f"{origin_name} → {dest_name}",
+    ).add_to(m)
+
+    m.fit_bounds([start, end], padding=(40, 40))
+    return m, dist_km
+
 # --- System Prompt ---
 SYSTEM_INSTRUCTION = f"""
 You are RigaCommute AI, an authoritative, concise, and locally knowledgeable urban mobility assistant for Riga and Latvia.
@@ -143,25 +237,29 @@ Every route or transit recommendation MUST follow this exact 4-part structure us
 - Give one high-value local tip (e.g., re-validating on transfers, train zone boundaries, or avoiding conductor surcharges).
 """
 
-# --- Initialize Session State ---
+# --- Session State ---
 if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": "Sveiki! Tap any **Quick Action Card** above, click a destination on the left sidebar, or type your route below."
+            "content": "Sveiki! Tap any **Quick Action Card**, pick a hub on the left, or open the **🗺️ Route Map & Builder** tab to see your journey on a live Riga map."
         }
     ]
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
+if "map_route" not in st.session_state:
+    st.session_state.map_route = ("Riga Airport (RIX)", "Rīgas Pasažieru stacija (Central Station)")
 
-def queue_prompt(prompt_text: str):
+def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
     st.session_state.pending_prompt = prompt_text
+    if origin and dest:
+        st.session_state.map_route = (origin, dest)
 
 # --- Hero Header ---
 st.markdown("""
 <div class="hero-card">
     <div class="hero-title">🚋 RigaCommute AI</div>
-    <div class="hero-sub">Next-Gen Multimodal Transit & Smart Fare Navigator for Riga & Latvia</div>
+    <div class="hero-sub">Next-Gen Multimodal Transit, Live Route Map & Smart Fare Navigator for Riga & Latvia</div>
     <div class="pill-container">
         <span class="mode-pill pill-tram">🚋 Rīgas Satiksme Trams</span>
         <span class="mode-pill pill-bus">🚌 City Buses & Trolleybuses</span>
@@ -171,21 +269,41 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Sidebar with Working Clickable Hub Buttons ---
+# --- Sidebar with Clickable Hub Buttons ---
 with st.sidebar:
     st.markdown("## 🧭 Explore Riga Hubs")
-    st.caption("Tap any destination below (results appear in the Chat tab):")
+    st.caption("Tap any destination to view its route & map:")
 
     if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
-        queue_prompt("How do I get between Riga Airport (RIX) and Riga Central Station? Give exact bus lines, times, and ticket rules.")
+        queue_prompt(
+            "How do I get between Riga Airport (RIX) and Riga Central Station? Give exact bus lines, times, and ticket rules.",
+            "Riga Airport (RIX)",
+            "Rīgas Pasažieru stacija (Central Station)",
+        )
     if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
-        queue_prompt("Best transit or walking routes from Central Station to Old Town (Vecrīga)?")
+        queue_prompt(
+            "Best transit or walking routes from Central Station to Old Town (Vecrīga)?",
+            "Rīgas Pasažieru stacija (Central Station)",
+            "Vecrīga (Old Town)",
+        )
     if st.button("🏖️ Jūrmala (Majori Beach)", key="hub_jurmala", use_container_width=True):
-        queue_prompt("How do I travel from Riga Central Station to Majori beach in Jūrmala by Vivi train?")
+        queue_prompt(
+            "How do I travel from Riga Central Station to Majori beach in Jūrmala by Vivi train?",
+            "Rīgas Pasažieru stacija (Central Station)",
+            "Majori (Jūrmala)",
+        )
     if st.button("🌲 Sigulda (Gauja Valley)", key="hub_sigulda", use_container_width=True):
-        queue_prompt("How do I get from Riga to Sigulda by Vivi train, and what does the ticket cost?")
+        queue_prompt(
+            "How do I get from Riga to Sigulda by Vivi train, and what does the ticket cost?",
+            "Rīgas Pasažieru stacija (Central Station)",
+            "Sigulda",
+        )
     if st.button("🛒 Centrāltirgus (Central Market)", key="hub_market", use_container_width=True):
-        queue_prompt("Which trams and buses stop at Centrāltirgus and how do transfers work?")
+        queue_prompt(
+            "Which trams and buses stop at Centrāltirgus and how do transfers work?",
+            "Riga Airport (RIX)",
+            "Centrāltirgus (Central Market)",
+        )
 
     st.divider()
     st.markdown("### ⚙️ Settings")
@@ -193,7 +311,7 @@ with st.sidebar:
     if not api_key:
         api_key = st.text_input("OpenRouter API Key", type="password")
     else:
-        st.success("🟢 Live AI Engine Connected")
+        st.success("🟢 Live AI & Map Engine Ready")
 
     if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
         st.session_state.messages = [
@@ -211,46 +329,70 @@ with m2:
 with m3:
     st.markdown('<div class="metric-box"><div class="metric-price">€5.00</div><div class="metric-title">🎫 24-Hour Unlimited Pass</div></div>', unsafe_allow_html=True)
 with m4:
-    st.markdown('<div class="metric-box"><div class="metric-price">100%</div><div class="metric-title">🛡️ Verified Local Rules</div></div>', unsafe_allow_html=True)
+    st.markdown('<div class="metric-box"><div class="metric-price">Live Map</div><div class="metric-title">🗺️ Interactive Route Pins</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
 # --- Interactive Tabs ---
-tab_chat, tab_builder, tab_calc = st.tabs([
+tab_chat, tab_map, tab_calc = st.tabs([
     "💬 Interactive Transit Chat",
-    "🗺️ Point-to-Point Route Builder",
+    "🗺️ Live Route Map & Builder",
     "🧮 Smart Ticket Calculator"
 ])
 
-# === TAB 2: Interactive Route Builder ===
-HUBS = [
-    "Riga Airport (RIX)",
-    "Rīgas Pasažieru stacija (Central Station)",
-    "Vecrīga (Old Town)",
-    "Centrāltirgus (Central Market)",
-    "Jugla",
-    "Imanta",
-    "Majori (Jūrmala)",
-    "Sigulda",
-    "Jelgava"
-]
+HUB_LIST = list(HUB_COORDS.keys())
 
-with tab_builder:
-    st.markdown("### 🚦 Build Your Custom Journey")
-    c1, c2, c3 = st.columns([2, 2, 1.5])
-    origin = c1.selectbox("📍 Starting Point", HUBS, index=0)
-    destination = c2.selectbox("🏁 Destination", HUBS, index=2)
-    rider = c3.selectbox("👤 Traveler Type", ["Daily Commuter", "University Student", "Tourist / Visitor"])
+# === TAB 2: Live Route Map & Custom Location Builder ===
+with tab_map:
+    st.markdown("### 🗺️ Interactive Riga & Latvia Route Map")
+    st.caption("Choose a preset hub or type any custom address/landmark in Riga to visualize the route.")
 
-    if st.button("🚀 Generate Live Route Card", key="build_route_btn", type="primary"):
-        if origin == destination:
-            st.warning("Please select two different locations.")
+    col_o, col_d = st.columns(2)
+    with col_o:
+        origin_choice = st.selectbox("📍 Your Starting Location", ["Custom Location..."] + HUB_LIST, index=1)
+        if origin_choice == "Custom Location...":
+            origin_val = st.text_input("Enter starting street or landmark", value="Latgale Suburb, Riga")
         else:
+            origin_val = origin_choice
+
+    with col_d:
+        dest_choice = st.selectbox("🏁 Destination", ["Custom Location..."] + HUB_LIST, index=3)
+        if dest_choice == "Custom Location...":
+            dest_val = st.text_input("Enter destination street or landmark", value="Arena Riga")
+        else:
+            dest_val = dest_choice
+
+    c_btn1, c_btn2 = st.columns([1.2, 1.8])
+    if c_btn1.button("🗺️ Show Route on Map & Ask AI", key="map_go_btn", type="primary", use_container_width=True):
+        if origin_val and dest_val and origin_val != dest_val:
             queue_prompt(
-                f"Plan the fastest route from {origin} to {destination} for a {rider}. "
-                "Follow the strict 4-part schema with exact lines, duration, fare, and app to use."
+                f"Plan the best transit route from {origin_val} to {dest_val} in Riga/Latvia. "
+                "Follow the strict 4-part schema with exact bus/tram/train lines, duration, fare, and app to use.",
+                origin_val,
+                dest_val,
             )
-            st.success("✅ Route queued! Click the **💬 Interactive Transit Chat** tab on the left to view your answer.")
+            st.success("✅ Map updated below! Switch to **💬 Interactive Transit Chat** to read the step-by-step transit instructions.")
+        else:
+            st.warning("Please enter two different locations.")
+
+    # Direct Google Maps Live Transit Deep-Link
+    gmaps_url = (
+        "https://www.google.com/maps/dir/?api=1"
+        f"&origin={urllib.parse.quote(origin_val + ', Latvia')}"
+        f"&destination={urllib.parse.quote(dest_val + ', Latvia')}"
+        "&travelmode=transit"
+    )
+    c_btn2.link_button("📲 Open Live Turn-by-Turn Transit in Google Maps", gmaps_url, use_container_width=True)
+
+    # Render Map
+    active_o, active_d = (origin_val, dest_val) if (origin_val and dest_val) else st.session_state.map_route
+    route_map, distance_km = build_route_map(active_o, active_d)
+    if route_map:
+        if distance_km:
+            st.info(f"📏 **Route Corridor:** {active_o} ➔ {active_d}  |  **Estimated Distance:** {distance_km} km")
+        st_folium(route_map, width=None, height=440, returned_objects=[])
+    else:
+        st.warning("Could not pinpoint one of those addresses on OpenStreetMap—try adding a nearby Riga street or selecting a hub.")
 
 # === TAB 3: Smart Ticket Calculator ===
 with tab_calc:
@@ -297,63 +439,9 @@ with tab_chat:
     b1, b2, b3, b4 = st.columns(4)
 
     if b1.button("✈️ Airport → City Center\nBus 22 • €1.50", key="card_rix", use_container_width=True):
-        queue_prompt("How do I get from Riga Airport (RIX) to the city center?")
-    if b2.button("🏖️ Riga → Jūrmala\nVivi Train • ~30 min", key="card_jurmala", use_container_width=True):
-        queue_prompt("Best way to travel from Riga Central Station to Majori, Jūrmala?")
-    if b3.button("🎓 Student Pass Guide\n€12/mo • 60% Off", key="card_student", use_container_width=True):
-        queue_prompt("How does the €12 student monthly pass work in Riga?")
-    if b4.button("🎫 90-Min Ticket Rules\nTransfers & Validation", key="card_90min", use_container_width=True):
-        queue_prompt("Explain the €1.50 90-minute ticket rules and transfers.")
-
-    st.markdown("#### 🏷️ Filter by Transit Mode:")
-    selected_mode = st.pills(
-        "Preferred Transport Mode",
-        ["All Modes", "🚋 Tram Only", "🚌 Bus / Trolleybus", "🚆 Vivi Regional Train", "🛴 Scooter + Transit"],
-        default="All Modes",
-        label_visibility="collapsed"
-    )
-
-    st.divider()
-
-    # Display Chat History
-    for msg in st.session_state.messages:
-        avatar = "🚋" if msg["role"] == "assistant" else "🧑"
-        with st.chat_message(msg["role"], avatar=avatar):
-            st.markdown(msg["content"])
-
-    # Handle Chat Input or Queued Button Prompt
-    user_input = st.chat_input("Ask anything (e.g., How do I get from Central Station to Jugla?)...")
-    active_prompt = st.session_state.pending_prompt or user_input
-
-    if active_prompt:
-        st.session_state.pending_prompt = None
-        mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
-        final_prompt = active_prompt + mode_note
-
-        st.session_state.messages.append({"role": "user", "content": active_prompt})
-        with st.chat_message("user", avatar="🧑"):
-            st.markdown(active_prompt)
-
-        if not api_key:
-            st.error("Please add your OpenRouter API key in Streamlit Secrets.")
-        else:
-            with st.chat_message("assistant", avatar="🚋"):
-                with st.spinner("Finding the best Riga route..."):
-                    try:
-                        client = OpenAI(
-                            base_url="https://openrouter.ai/api/v1",
-                            api_key=api_key,
-                        )
-                        response = client.chat.completions.create(
-                            model="openrouter/free",
-                            messages=[
-                                {"role": "system", "content": SYSTEM_INSTRUCTION},
-                                {"role": "user", "content": final_prompt},
-                            ],
-                            temperature=0.2,
-                        )
-                        reply = response.choices[0].message.content
-                        st.markdown(reply)
-                        st.session_state.messages.append({"role": "assistant", "content": reply})
-                    except Exception as e:
-                        st.error(f"Error generating response: {e}")
+        queue_prompt(
+            "How do I get from Riga Airport (RIX) to the city center?",
+            "Riga Airport (RIX)",
+            "Rīgas Pasažieru stacija (Central Station)",
+        )
+    if b2.button("🏖️ Riga → Jūrmala\nVivi Train • ~30 min", key="card
