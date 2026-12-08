@@ -1,6 +1,6 @@
 import os
 import streamlit as st
-from huggingface_hub import InferenceClient
+from openai import OpenAI
 from riga_transit_data import RIGA_TRANSIT_KNOWLEDGE
 
 st.set_page_config(page_title="RigaCommute AI", page_icon="🚋", layout="centered")
@@ -33,9 +33,9 @@ st.caption("Smart Transit & Urban Mobility Assistant for Riga & Latvia")
 
 with st.sidebar:
     st.header("⚙️ Configuration")
-    api_key = st.secrets.get("HF_TOKEN", "") or os.getenv("HF_TOKEN", "")
+    api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
     if not api_key:
-        api_key = st.text_input("Enter Hugging Face Token", type="password")
+        api_key = st.text_input("Enter OpenRouter API Key", type="password")
     st.divider()
     st.subheader("📍 Popular Hubs")
     st.markdown("- **Rīgas Pasažieru stacija** (Central Station)\n- **Lidosta Rīga (RIX)** (Airport)\n- **Centrāltirgus** (Central Market)\n- **Vecrīga** (Old Town)\n- **Majori** (Jūrmala)")
@@ -71,19 +71,21 @@ if active_prompt:
         st.markdown(active_prompt)
 
     if not api_key:
-        st.error("Please add your Hugging Face token in Streamlit Secrets.")
+        st.error("Please add your OpenRouter API key in Streamlit Secrets.")
     else:
         with st.chat_message("assistant"):
             with st.spinner("Checking Riga transit routes..."):
                 try:
-                    client = InferenceClient(api_key=api_key)
-                    response = client.chat_completion(
-                        model="Qwen/Qwen2.5-72B-Instruct",
+                    client = OpenAI(
+                        base_url="https://openrouter.ai/api/v1",
+                        api_key=api_key,
+                    )
+                    response = client.chat.completions.create(
+                        model="openrouter/free",
                         messages=[
                             {"role": "system", "content": SYSTEM_INSTRUCTION},
                             {"role": "user", "content": active_prompt},
                         ],
-                        max_tokens=600,
                         temperature=0.2,
                     )
                     reply = response.choices[0].message.content
