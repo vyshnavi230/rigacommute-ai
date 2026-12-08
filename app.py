@@ -185,7 +185,6 @@ def build_route_map(origin_name: str, dest_name: str):
 
     m = folium.Map(location=[center_lat, center_lon], zoom_start=12, tiles="CartoDB dark_matter")
 
-    # Origin Pin (Cyan/Green)
     folium.Marker(
         start,
         popup=f"<b>Start:</b> {origin_name}",
@@ -193,7 +192,6 @@ def build_route_map(origin_name: str, dest_name: str):
         icon=folium.Icon(color="green", icon="play", prefix="fa"),
     ).add_to(m)
 
-    # Destination Pin (Crimson)
     folium.Marker(
         end,
         popup=f"<b>Destination:</b> {dest_name}",
@@ -201,7 +199,6 @@ def build_route_map(origin_name: str, dest_name: str):
         icon=folium.Icon(color="red", icon="flag-checkered", prefix="fa"),
     ).add_to(m)
 
-    # Glowing Route Line
     folium.PolyLine(
         path_coords,
         color="#38bdf8",
@@ -242,7 +239,7 @@ if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": "Sveiki! Tap any **Quick Action Card**, pick a hub on the left, or open the **🗺️ Route Map & Builder** tab to see your journey on a live Riga map."
+            "content": "Sveiki! Tap any **Quick Action Card**, pick a hub on the left, or open the **🗺️ Live Route Map & Builder** tab to see your journey on a live Riga map."
         }
     ]
 if "pending_prompt" not in st.session_state:
@@ -375,7 +372,6 @@ with tab_map:
         else:
             st.warning("Please enter two different locations.")
 
-    # Direct Google Maps Live Transit Deep-Link
     gmaps_url = (
         "https://www.google.com/maps/dir/?api=1"
         f"&origin={urllib.parse.quote(origin_val + ', Latvia')}"
@@ -384,7 +380,6 @@ with tab_map:
     )
     c_btn2.link_button("📲 Open Live Turn-by-Turn Transit in Google Maps", gmaps_url, use_container_width=True)
 
-    # Render Map
     active_o, active_d = (origin_val, dest_val) if (origin_val and dest_val) else st.session_state.map_route
     route_map, distance_km = build_route_map(active_o, active_d)
     if route_map:
@@ -438,10 +433,76 @@ with tab_chat:
     st.markdown("#### ⚡ Tap a Quick Action Card:")
     b1, b2, b3, b4 = st.columns(4)
 
-    if b1.button("✈️ Airport → City Center\nBus 22 • €1.50", key="card_rix", use_container_width=True):
+    if b1.button("✈️ Airport → Center (Bus 22)", key="card_rix", use_container_width=True):
         queue_prompt(
             "How do I get from Riga Airport (RIX) to the city center?",
             "Riga Airport (RIX)",
             "Rīgas Pasažieru stacija (Central Station)",
         )
-    if b2.button("🏖️ Riga → Jūrmala\nVivi Train • ~30 min", key="card
+    if b2.button("🏖️ Riga → Jūrmala (Vivi Train)", key="card_jurmala", use_container_width=True):
+        queue_prompt(
+            "Best way to travel from Riga Central Station to Majori, Jūrmala?",
+            "Rīgas Pasažieru stacija (Central Station)",
+            "Majori (Jūrmala)",
+        )
+    if b3.button("🎓 Student Pass (€12/mo)", key="card_student", use_container_width=True):
+        queue_prompt("How does the €12 student monthly pass work in Riga?")
+    if b4.button("🎫 90-Min Ticket (€1.50)", key="card_90min", use_container_width=True):
+        queue_prompt("Explain the €1.50 90-minute ticket rules and transfers.")
+
+    st.markdown("#### 🏷️ Filter by Transit Mode:")
+    selected_mode = st.pills(
+        "Preferred Transport Mode",
+        ["All Modes", "🚋 Tram Only", "🚌 Bus / Trolleybus", "🚆 Vivi Regional Train", "🛴 Scooter + Transit"],
+        default="All Modes",
+        label_visibility="collapsed"
+    )
+
+    st.divider()
+
+    for msg in st.session_state.messages:
+        avatar = "🚋" if msg["role"] == "assistant" else "🧑"
+        with st.chat_message(msg["role"], avatar=avatar):
+            st.markdown(msg["content"])
+
+    user_input = st.chat_input("Ask anything (e.g., How do I get from Latgale Suburb to Old Town?)...")
+    active_prompt = st.session_state.pending_prompt or user_input
+
+    if active_prompt:
+        st.session_state.pending_prompt = None
+        mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
+        final_prompt = active_prompt + mode_note
+
+        st.session_state.messages.append({"role": "user", "content": active_prompt})
+        with st.chat_message("user", avatar="🧑"):
+            st.markdown(active_prompt)
+
+        if not api_key:
+            st.error("Please add your OpenRouter API key in Streamlit Secrets.")
+        else:
+            with st.chat_message("assistant", avatar="🚋"):
+                with st.spinner("Finding the best Riga route..."):
+                    try:
+                        client = OpenAI(
+                            base_url="https://openrouter.ai/api/v1",
+                            api_key=api_key,
+                        )
+                        response = client.chat.completions.create(
+                            model="openrouter/free",
+                            messages=[
+                                {"role": "system", "content": SYSTEM_INSTRUCTION},
+                                {"role": "user", "content": final_prompt},
+                            ],
+                            temperature=0.2,
+                        )
+                        reply = response.choices[0].message.content
+                        st.markdown(reply)
+                        st.session_state.messages.append({"role": "assistant", "content": reply})
+
+                        map_o, map_d = st.session_state.map_route
+                        chat_map, chat_dist = build_route_map(map_o, map_d)
+                        if chat_map:
+                            with st.expander(f"🗺️ View Interactive Route Map: {map_o} → {map_d} ({chat_dist} km)", expanded=True):
+                                st_folium(chat_map, width=None, height=320, returned_objects=[], key=f"chat_map_{len(st.session_state.messages)}")
+                    except Exception as e:
+                        st.error(f"Error generating response: {e}")
