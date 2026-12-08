@@ -1,2 +1,2 @@
 streamlit>=1.38.0
-huggingface_hub>=0.25.0
+openai>=1.50.0
