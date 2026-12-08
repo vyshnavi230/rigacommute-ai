@@ -189,4 +189,118 @@ HUBS = [
 built_prompt = None
 with tab_planner:
     st.subheader("Build a Point-to-Point Journey")
-    c_from, c_
+    c_from, c_to, c_mode = st.columns([2, 2, 1.5])
+    origin = c_from.selectbox("Origin Hub", HUBS, index=0)
+    destination = c_to.selectbox("Destination Hub", HUBS, index=2)
+    rider_profile = c_mode.selectbox("Rider Profile", ["Standard Commuter", "University Student", "Tourist"])
+
+    if st.button("🚀 Plan This Route in AI Chat", type="primary"):
+        if origin == destination:
+            st.warning("Origin and destination are the same—choose two different hubs.")
+        else:
+            built_prompt = (
+                f"Plan the best route from {origin} to {destination} for a {rider_profile}. "
+                "Include exact lines, travel duration, ticket price, and which app to use."
+            )
+            st.info("Route sent to the **AI Transit Assistant** tab! Switch to the first tab to view your itinerary.")
+
+# === TAB 3: Interactive Fare Calculator ===
+with tab_fares:
+    st.subheader("Riga & Regional Fare Optimizer")
+    fc1, fc2 = st.columns(2)
+    user_type = fc1.radio("Select Your Status", ["Higher Education Student (Riga)", "Daily Local Commuter", "Visitor / Tourist"])
+    days = fc2.slider("How many days are you traveling?", min_value=1, max_value=30, value=5)
+    trips_per_day = fc2.slider("Estimated rides per day", min_value=1, max_value=6, value=2)
+
+    total_rides = days * trips_per_day
+    single_cost = total_rides * 1.50
+
+    if user_type == "Higher Education Student (Riga)":
+        best_option = "Student Monthly Pass (€12.00)" if single_cost > 12.0 else f"Single 90-Min Tickets (€{single_cost:.2f})"
+        savings = max(0.0, single_cost - 12.0)
+        tip = "Students enrolled in accredited Riga universities qualify for the €12/month pass via Rīgas Satiksme."
+    elif days <= 1 and trips_per_day >= 4:
+        best_option = "24-Hour Ticket (€5.00)"
+        savings = max(0.0, single_cost - 5.0)
+        tip = "4 or more rides within 24 hours makes the €5.00 pass cheaper than €1.50 single tickets."
+    elif days <= 3 and single_cost > 8.0:
+        best_option = "3-Day Ticket (€8.00)"
+        savings = single_cost - 8.0
+        tip = "Ideal for weekend visitors—covers unlimited buses, trams, and trolleybuses for 72 hours."
+    elif days <= 5 and single_cost > 10.0:
+        best_option = "5-Day Ticket (€10.00)"
+        savings = single_cost - 10.0
+        tip = "Activate your 5-day code ticket in the Rīgas Satiksme or Mobilly app before boarding."
+    elif single_cost > 30.0:
+        best_option = "Standard 1-Month Pass (€30.00)"
+        savings = single_cost - 30.0
+        tip = "Covers all Rīgas Satiksme routes 7 days a week (does not include Vivi regional trains)."
+    else:
+        best_option = f"Pay-As-You-Go 90-Min Tickets (€{single_cost:.2f})"
+        savings = 0.0
+        tip = "Remember to re-validate your €1.50 ticket every time you transfer within the 90-minute window."
+
+    st.success(f"**Recommended Ticket:** {best_option}  |  **Estimated Savings vs. Single Tickets:** €{savings:.2f}")
+    st.caption(f"💡 {tip}")
+
+# === TAB 1: AI Transit Assistant ===
+with tab_chat:
+    st.markdown("**⚡ One-Tap Transit Prompts:**")
+    q1, q2, q3, q4 = st.columns(4)
+    preset_prompt = None
+
+    if q1.button("✈️ Airport → Center", use_container_width=True):
+        preset_prompt = "How do I get from Riga Airport (RIX) to the city center?"
+    if q2.button("🏖️ Riga → Jūrmala", use_container_width=True):
+        preset_prompt = "Best way to travel from Riga Central Station to Majori, Jūrmala?"
+    if q3.button("🎓 €12 Student Pass", use_container_width=True):
+        preset_prompt = "How does the €12 student monthly pass work in Riga?"
+    if q4.button("🎫 90-Min Transfer Rules", use_container_width=True):
+        preset_prompt = "Explain the €1.50 90-minute ticket rules and transfers."
+
+    st.divider()
+
+    if "messages" not in st.session_state:
+        st.session_state.messages = [
+            {
+                "role": "assistant",
+                "content": "Sveiki! Ask me for any route across **Rīgas Satiksme** or **Vivi trains**, or use the **Quick Route Builder** and **Fare Calculator** tabs above."
+            }
+        ]
+
+    for msg in st.session_state.messages:
+        avatar = "🚋" if msg["role"] == "assistant" else "🧑"
+        with st.chat_message(msg["role"], avatar=avatar):
+            st.markdown(msg["content"])
+
+    user_input = st.chat_input("Ask about any Riga route, Vivi train, or ticket (e.g., Central Station to Jugla)...")
+    active_prompt = built_prompt or preset_prompt or user_input
+
+    if active_prompt:
+        st.session_state.messages.append({"role": "user", "content": active_prompt})
+        with st.chat_message("user", avatar="🧑"):
+            st.markdown(active_prompt)
+
+        if not api_key:
+            st.error("Please add your OpenRouter API key in Streamlit Secrets.")
+        else:
+            with st.chat_message("assistant", avatar="🚋"):
+                with st.spinner("Optimizing Riga transit route..."):
+                    try:
+                        client = OpenAI(
+                            base_url="https://openrouter.ai/api/v1",
+                            api_key=api_key,
+                        )
+                        response = client.chat.completions.create(
+                            model="openrouter/free",
+                            messages=[
+                                {"role": "system", "content": SYSTEM_INSTRUCTION},
+                                {"role": "user", "content": active_prompt},
+                            ],
+                            temperature=0.2,
+                        )
+                        reply = response.choices[0].message.content
+                        st.markdown(reply)
+                        st.session_state.messages.append({"role": "assistant", "content": reply})
+                    except Exception as e:
+                        st.error(f"Error generating response: {e}")
