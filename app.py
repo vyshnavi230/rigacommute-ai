@@ -14,48 +14,42 @@ st.set_page_config(
 # --- Eye-Catching Custom CSS (Riga Crimson, Baltic Cyan & Amber Glow) ---
 st.markdown("""
 <style>
-    /* Global App Gradient Background */
     .stApp {
         background: radial-gradient(circle at top right, #1e1b4b 0%, #0b1120 45%, #070b14 100%);
     }
-
-    /* Animated Gradient Hero Banner */
     .hero-card {
         background: linear-gradient(125deg, #be123c 0%, #881337 35%, #0e7490 85%, #06b6d4 100%);
-        padding: 2rem 2.2rem;
+        padding: 1.8rem 2rem;
         border-radius: 20px;
         color: #ffffff;
-        margin-bottom: 1.4rem;
+        margin-bottom: 1.2rem;
         border: 1px solid rgba(255, 255, 255, 0.18);
         box-shadow: 0 12px 35px rgba(190, 18, 60, 0.35);
     }
     .hero-title {
-        font-size: 2.3rem;
+        font-size: 2.2rem;
         font-weight: 900;
         margin: 0;
         letter-spacing: -0.6px;
         text-shadow: 0 2px 10px rgba(0,0,0,0.3);
     }
     .hero-sub {
-        font-size: 1.05rem;
-        margin-top: 0.4rem;
+        font-size: 1.02rem;
+        margin-top: 0.35rem;
         color: #f1f5f9;
         opacity: 0.95;
     }
-
-    /* Glowing Mode Pills */
     .pill-container {
         display: flex;
         flex-wrap: wrap;
         gap: 10px;
-        margin-top: 14px;
+        margin-top: 12px;
     }
     .mode-pill {
-        padding: 6px 14px;
+        padding: 5px 13px;
         border-radius: 999px;
-        font-size: 0.82rem;
+        font-size: 0.8rem;
         font-weight: 700;
-        letter-spacing: 0.2px;
         box-shadow: 0 4px 12px rgba(0,0,0,0.25);
     }
     .pill-tram { background: linear-gradient(90deg, #ef4444, #dc2626); color: white; }
@@ -63,44 +57,42 @@ st.markdown("""
     .pill-train { background: linear-gradient(90deg, #f59e0b, #d97706); color: #0f172a; }
     .pill-scooter { background: linear-gradient(90deg, #10b981, #059669); color: #0f172a; }
 
-    /* Interactive Fare Metric Cards */
     .metric-box {
         background: linear-gradient(145deg, #162038, #0f172a);
         border: 1px solid rgba(56, 189, 248, 0.3);
         border-radius: 16px;
-        padding: 1.1rem;
+        padding: 1rem;
         text-align: center;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
         transition: all 0.25s ease;
     }
     .metric-box:hover {
-        transform: translateY(-4px);
+        transform: translateY(-3px);
         border-color: #ff3b5c;
         box-shadow: 0 10px 25px rgba(255, 59, 92, 0.28);
     }
     .metric-price {
-        font-size: 1.6rem;
+        font-size: 1.5rem;
         font-weight: 900;
         background: linear-gradient(90deg, #38bdf8, #34d399);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
     }
     .metric-title {
-        font-size: 0.85rem;
+        font-size: 0.82rem;
         color: #cbd5e1;
         margin-top: 4px;
         font-weight: 600;
     }
 
-    /* Vibrant Clickable Action Buttons */
     div.stButton > button {
         background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
         color: #f8fafc;
         border: 1px solid rgba(56, 189, 248, 0.45);
         border-radius: 14px;
-        padding: 0.65rem 1rem;
+        padding: 0.6rem 0.9rem;
         font-weight: 700;
-        font-size: 0.92rem;
+        font-size: 0.9rem;
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
         transition: all 0.2s ease;
     }
@@ -111,27 +103,18 @@ st.markdown("""
         transform: translateY(-2px);
         box-shadow: 0 8px 20px rgba(225, 29, 72, 0.45);
     }
-
-    /* Primary Button Override */
     div.stButton > button[kind="primary"] {
         background: linear-gradient(135deg, #ff3b5c 0%, #e11d48 100%);
         border: none;
         color: white;
         box-shadow: 0 6px 20px rgba(255, 59, 92, 0.45);
     }
-    div.stButton > button[kind="primary"]:hover {
-        background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%);
-        transform: scale(1.02);
-    }
-
-    /* Chat Message Styling */
     [data-testid="stChatMessage"] {
         background-color: rgba(19, 28, 49, 0.88);
         border: 1px solid rgba(148, 163, 184, 0.18);
         border-radius: 16px;
         padding: 1rem 1.2rem;
         margin-bottom: 0.8rem;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
     }
 </style>
 """, unsafe_allow_html=True)
@@ -160,6 +143,20 @@ Every route or transit recommendation MUST follow this exact 4-part structure us
 - Give one high-value local tip (e.g., re-validating on transfers, train zone boundaries, or avoiding conductor surcharges).
 """
 
+# --- Initialize Session State ---
+if "messages" not in st.session_state:
+    st.session_state.messages = [
+        {
+            "role": "assistant",
+            "content": "Sveiki! Tap any **Quick Action Card** above, click a destination on the left sidebar, or type your route below."
+        }
+    ]
+if "pending_prompt" not in st.session_state:
+    st.session_state.pending_prompt = None
+
+def queue_prompt(prompt_text: str):
+    st.session_state.pending_prompt = prompt_text
+
 # --- Hero Header ---
 st.markdown("""
 <div class="hero-card">
@@ -174,22 +171,21 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Sidebar with Clickable Popular Hubs ---
+# --- Sidebar with Working Clickable Hub Buttons ---
 with st.sidebar:
     st.markdown("## 🧭 Explore Riga Hubs")
-    st.caption("Tap any destination below for instant directions:")
+    st.caption("Tap any destination below (results appear in the Chat tab):")
 
-    hub_prompt = None
-    if st.button("✈️ Riga Airport (RIX)", use_container_width=True):
-        hub_prompt = "How do I get between Riga Airport (RIX) and Riga Central Station? Give exact bus lines, times, and ticket rules."
-    if st.button("🏰 Vecrīga (Old Town)", use_container_width=True):
-        hub_prompt = "Best transit or walking routes from Central Station to Old Town (Vecrīga)?"
-    if st.button("🏖️ Jūrmala (Majori Beach)", use_container_width=True):
-        hub_prompt = "How do I travel from Riga Central Station to Majori beach in Jūrmala by Vivi train?"
-    if st.button("🌲 Sigulda (Gauja Valley)", use_container_width=True):
-        hub_prompt = "How do I get from Riga to Sigulda by Vivi train, and what does the ticket cost?"
-    if st.button("🛒 Centrāltirgus (Central Market)", use_container_width=True):
-        hub_prompt = "Which trams and buses stop at Centrāltirgus and how do transfers work?"
+    if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
+        queue_prompt("How do I get between Riga Airport (RIX) and Riga Central Station? Give exact bus lines, times, and ticket rules.")
+    if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
+        queue_prompt("Best transit or walking routes from Central Station to Old Town (Vecrīga)?")
+    if st.button("🏖️ Jūrmala (Majori Beach)", key="hub_jurmala", use_container_width=True):
+        queue_prompt("How do I travel from Riga Central Station to Majori beach in Jūrmala by Vivi train?")
+    if st.button("🌲 Sigulda (Gauja Valley)", key="hub_sigulda", use_container_width=True):
+        queue_prompt("How do I get from Riga to Sigulda by Vivi train, and what does the ticket cost?")
+    if st.button("🛒 Centrāltirgus (Central Market)", key="hub_market", use_container_width=True):
+        queue_prompt("Which trams and buses stop at Centrāltirgus and how do transfers work?")
 
     st.divider()
     st.markdown("### ⚙️ Settings")
@@ -199,10 +195,11 @@ with st.sidebar:
     else:
         st.success("🟢 Live AI Engine Connected")
 
-    if st.button("🔄 Reset Chat History", use_container_width=True):
+    if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
         st.session_state.messages = [
             {"role": "assistant", "content": "Sveiki! Tap any colorful route card or ask me anything about Riga buses, trams, and Vivi trains."}
         ]
+        st.session_state.pending_prompt = None
         st.rerun()
 
 # --- Glowing Fare Metric Cards ---
@@ -238,7 +235,6 @@ HUBS = [
     "Jelgava"
 ]
 
-builder_prompt = None
 with tab_builder:
     st.markdown("### 🚦 Build Your Custom Journey")
     c1, c2, c3 = st.columns([2, 2, 1.5])
@@ -246,15 +242,15 @@ with tab_builder:
     destination = c2.selectbox("🏁 Destination", HUBS, index=2)
     rider = c3.selectbox("👤 Traveler Type", ["Daily Commuter", "University Student", "Tourist / Visitor"])
 
-    if st.button("🚀 Generate Live Route Card", type="primary"):
+    if st.button("🚀 Generate Live Route Card", key="build_route_btn", type="primary"):
         if origin == destination:
             st.warning("Please select two different locations.")
         else:
-            builder_prompt = (
+            queue_prompt(
                 f"Plan the fastest route from {origin} to {destination} for a {rider}. "
                 "Follow the strict 4-part schema with exact lines, duration, fare, and app to use."
             )
-            st.success("✅ Route generated! Click the **💬 Interactive Transit Chat** tab to see your itinerary.")
+            st.success("✅ Route queued! Click the **💬 Interactive Transit Chat** tab on the left to view your answer.")
 
 # === TAB 3: Smart Ticket Calculator ===
 with tab_calc:
@@ -299,16 +295,15 @@ with tab_calc:
 with tab_chat:
     st.markdown("#### ⚡ Tap a Quick Action Card:")
     b1, b2, b3, b4 = st.columns(4)
-    clicked_prompt = None
 
-    if b1.button("✈️ Airport → City Center\nBus 22 • €1.50", use_container_width=True):
-        clicked_prompt = "How do I get from Riga Airport (RIX) to the city center?"
-    if b2.button("🏖️ Riga → Jūrmala\nVivi Train • ~30 min", use_container_width=True):
-        clicked_prompt = "Best way to travel from Riga Central Station to Majori, Jūrmala?"
-    if b3.button("🎓 Student Pass Guide\n€12/mo • 60% Off", use_container_width=True):
-        clicked_prompt = "How does the €12 student monthly pass work in Riga?"
-    if b4.button("🎫 90-Min Ticket Rules\nTransfers & Validation", use_container_width=True):
-        clicked_prompt = "Explain the €1.50 90-minute ticket rules and transfers."
+    if b1.button("✈️ Airport → City Center\nBus 22 • €1.50", key="card_rix", use_container_width=True):
+        queue_prompt("How do I get from Riga Airport (RIX) to the city center?")
+    if b2.button("🏖️ Riga → Jūrmala\nVivi Train • ~30 min", key="card_jurmala", use_container_width=True):
+        queue_prompt("Best way to travel from Riga Central Station to Majori, Jūrmala?")
+    if b3.button("🎓 Student Pass Guide\n€12/mo • 60% Off", key="card_student", use_container_width=True):
+        queue_prompt("How does the €12 student monthly pass work in Riga?")
+    if b4.button("🎫 90-Min Ticket Rules\nTransfers & Validation", key="card_90min", use_container_width=True):
+        queue_prompt("Explain the €1.50 90-minute ticket rules and transfers.")
 
     st.markdown("#### 🏷️ Filter by Transit Mode:")
     selected_mode = st.pills(
@@ -320,29 +315,24 @@ with tab_chat:
 
     st.divider()
 
-    if "messages" not in st.session_state:
-        st.session_state.messages = [
-            {
-                "role": "assistant",
-                "content": "Sveiki! Tap any **Quick Action Card** above, pick a destination in the sidebar, or type your route below."
-            }
-        ]
-
+    # Display Chat History
     for msg in st.session_state.messages:
         avatar = "🚋" if msg["role"] == "assistant" else "🧑"
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
+    # Handle Chat Input or Queued Button Prompt
     user_input = st.chat_input("Ask anything (e.g., How do I get from Central Station to Jugla?)...")
-    raw_prompt = hub_prompt or builder_prompt or clicked_prompt or user_input
+    active_prompt = st.session_state.pending_prompt or user_input
 
-    if raw_prompt:
+    if active_prompt:
+        st.session_state.pending_prompt = None
         mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
-        final_prompt = raw_prompt + mode_note
+        final_prompt = active_prompt + mode_note
 
-        st.session_state.messages.append({"role": "user", "content": raw_prompt})
+        st.session_state.messages.append({"role": "user", "content": active_prompt})
         with st.chat_message("user", avatar="🧑"):
-            st.markdown(raw_prompt)
+            st.markdown(active_prompt)
 
         if not api_key:
             st.error("Please add your OpenRouter API key in Streamlit Secrets.")
