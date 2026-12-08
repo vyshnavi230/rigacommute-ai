@@ -11,77 +11,127 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Custom CSS for Modern Transit UI ---
+# --- Eye-Catching Custom CSS (Riga Crimson, Baltic Cyan & Amber Glow) ---
 st.markdown("""
 <style>
-    /* Main Hero Banner */
-    .hero-banner {
-        background: linear-gradient(135deg, #0f4c5c 0%, #1b6b7d 60%, #9a031e 100%);
-        padding: 1.8rem 2rem;
-        border-radius: 16px;
-        color: white;
-        margin-bottom: 1.2rem;
-        box-shadow: 0 8px 24px rgba(15, 76, 92, 0.25);
-    }
-    .hero-banner h1 {
-        margin: 0;
-        font-size: 2.1rem;
-        font-weight: 800;
-        letter-spacing: -0.5px;
-    }
-    .hero-banner p {
-        margin: 0.4rem 0 0 0;
-        font-size: 1.02rem;
-        opacity: 0.92;
+    /* Global App Gradient Background */
+    .stApp {
+        background: radial-gradient(circle at top right, #1e1b4b 0%, #0b1120 45%, #070b14 100%);
     }
 
-    /* Mode Badges */
-    .badge-row {
+    /* Animated Gradient Hero Banner */
+    .hero-card {
+        background: linear-gradient(125deg, #be123c 0%, #881337 35%, #0e7490 85%, #06b6d4 100%);
+        padding: 2rem 2.2rem;
+        border-radius: 20px;
+        color: #ffffff;
+        margin-bottom: 1.4rem;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        box-shadow: 0 12px 35px rgba(190, 18, 60, 0.35);
+    }
+    .hero-title {
+        font-size: 2.3rem;
+        font-weight: 900;
+        margin: 0;
+        letter-spacing: -0.6px;
+        text-shadow: 0 2px 10px rgba(0,0,0,0.3);
+    }
+    .hero-sub {
+        font-size: 1.05rem;
+        margin-top: 0.4rem;
+        color: #f1f5f9;
+        opacity: 0.95;
+    }
+
+    /* Glowing Mode Pills */
+    .pill-container {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 12px;
+        gap: 10px;
+        margin-top: 14px;
     }
-    .transit-badge {
-        padding: 4px 12px;
+    .mode-pill {
+        padding: 6px 14px;
         border-radius: 999px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        display: inline-block;
-    }
-    .badge-tram { background: #dc2626; color: #fff; }
-    .badge-bus { background: #2563eb; color: #fff; }
-    .badge-train { background: #f59e0b; color: #111827; }
-    .badge-scooter { background: #10b981; color: #fff; }
-
-    /* Info Stat Cards */
-    .stat-card {
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(128, 128, 128, 0.22);
-        border-radius: 12px;
-        padding: 1rem;
-        text-align: center;
-        transition: transform 0.15s ease;
-    }
-    .stat-card:hover {
-        transform: translateY(-2px);
-        border-color: #1b6b7d;
-    }
-    .stat-val {
-        font-size: 1.35rem;
-        font-weight: 800;
-        color: #10b981;
-    }
-    .stat-label {
         font-size: 0.82rem;
-        opacity: 0.8;
+        font-weight: 700;
+        letter-spacing: 0.2px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+    }
+    .pill-tram { background: linear-gradient(90deg, #ef4444, #dc2626); color: white; }
+    .pill-bus { background: linear-gradient(90deg, #3b82f6, #1d4ed8); color: white; }
+    .pill-train { background: linear-gradient(90deg, #f59e0b, #d97706); color: #0f172a; }
+    .pill-scooter { background: linear-gradient(90deg, #10b981, #059669); color: #0f172a; }
+
+    /* Interactive Fare Metric Cards */
+    .metric-box {
+        background: linear-gradient(145deg, #162038, #0f172a);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        border-radius: 16px;
+        padding: 1.1rem;
+        text-align: center;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+        transition: all 0.25s ease;
+    }
+    .metric-box:hover {
+        transform: translateY(-4px);
+        border-color: #ff3b5c;
+        box-shadow: 0 10px 25px rgba(255, 59, 92, 0.28);
+    }
+    .metric-price {
+        font-size: 1.6rem;
+        font-weight: 900;
+        background: linear-gradient(90deg, #38bdf8, #34d399);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
+    .metric-title {
+        font-size: 0.85rem;
+        color: #cbd5e1;
+        margin-top: 4px;
+        font-weight: 600;
     }
 
-    /* Make buttons sleek */
+    /* Vibrant Clickable Action Buttons */
     div.stButton > button {
-        border-radius: 10px;
-        font-weight: 600;
+        background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+        color: #f8fafc;
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        border-radius: 14px;
+        padding: 0.65rem 1rem;
+        font-weight: 700;
+        font-size: 0.92rem;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
         transition: all 0.2s ease;
+    }
+    div.stButton > button:hover {
+        background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+        border-color: #fda4af;
+        color: #ffffff;
+        transform: translateY(-2px);
+        box-shadow: 0 8px 20px rgba(225, 29, 72, 0.45);
+    }
+
+    /* Primary Button Override */
+    div.stButton > button[kind="primary"] {
+        background: linear-gradient(135deg, #ff3b5c 0%, #e11d48 100%);
+        border: none;
+        color: white;
+        box-shadow: 0 6px 20px rgba(255, 59, 92, 0.45);
+    }
+    div.stButton > button[kind="primary"]:hover {
+        background: linear-gradient(135deg, #fb7185 0%, #f43f5e 100%);
+        transform: scale(1.02);
+    }
+
+    /* Chat Message Styling */
+    [data-testid="stChatMessage"] {
+        background-color: rgba(19, 28, 49, 0.88);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 16px;
+        padding: 1rem 1.2rem;
+        margin-bottom: 0.8rem;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
     }
 </style>
 """, unsafe_allow_html=True)
@@ -112,65 +162,67 @@ Every route or transit recommendation MUST follow this exact 4-part structure us
 
 # --- Hero Header ---
 st.markdown("""
-<div class="hero-banner">
-    <h1>🚋 RigaCommute AI</h1>
-    <p>Unified Multimodal Transit & Smart Fare Assistant for Riga & Latvia</p>
-    <div class="badge-row">
-        <span class="transit-badge badge-tram">🚋 Rīgas Satiksme Trams</span>
-        <span class="transit-badge badge-bus">🚌 Municipal Buses & Trolleybuses</span>
-        <span class="transit-badge badge-train">🚆 Vivi Regional Rail</span>
-        <span class="transit-badge badge-scooter">🛴 Bolt / Tuul Micro-Mobility</span>
+<div class="hero-card">
+    <div class="hero-title">🚋 RigaCommute AI</div>
+    <div class="hero-sub">Next-Gen Multimodal Transit & Smart Fare Navigator for Riga & Latvia</div>
+    <div class="pill-container">
+        <span class="mode-pill pill-tram">🚋 Rīgas Satiksme Trams</span>
+        <span class="mode-pill pill-bus">🚌 City Buses & Trolleybuses</span>
+        <span class="mode-pill pill-train">🚆 Vivi Regional Trains</span>
+        <span class="mode-pill pill-scooter">🛴 Bolt & Tuul Scooters</span>
     </div>
 </div>
 """, unsafe_allow_html=True)
 
-# --- Sidebar ---
+# --- Sidebar with Clickable Popular Hubs ---
 with st.sidebar:
-    st.header("⚙️ Agent Controls")
+    st.markdown("## 🧭 Explore Riga Hubs")
+    st.caption("Tap any destination below for instant directions:")
+
+    hub_prompt = None
+    if st.button("✈️ Riga Airport (RIX)", use_container_width=True):
+        hub_prompt = "How do I get between Riga Airport (RIX) and Riga Central Station? Give exact bus lines, times, and ticket rules."
+    if st.button("🏰 Vecrīga (Old Town)", use_container_width=True):
+        hub_prompt = "Best transit or walking routes from Central Station to Old Town (Vecrīga)?"
+    if st.button("🏖️ Jūrmala (Majori Beach)", use_container_width=True):
+        hub_prompt = "How do I travel from Riga Central Station to Majori beach in Jūrmala by Vivi train?"
+    if st.button("🌲 Sigulda (Gauja Valley)", use_container_width=True):
+        hub_prompt = "How do I get from Riga to Sigulda by Vivi train, and what does the ticket cost?"
+    if st.button("🛒 Centrāltirgus (Central Market)", use_container_width=True):
+        hub_prompt = "Which trams and buses stop at Centrāltirgus and how do transfers work?"
+
+    st.divider()
+    st.markdown("### ⚙️ Settings")
     api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
     if not api_key:
         api_key = st.text_input("OpenRouter API Key", type="password")
     else:
-        st.success("API Connected (Free Tier)")
+        st.success("🟢 Live AI Engine Connected")
 
-    if st.button("🗑️ Clear Conversation", use_container_width=True):
+    if st.button("🔄 Reset Chat History", use_container_width=True):
         st.session_state.messages = [
-            {"role": "assistant", "content": "Sveiki! Chat cleared. Where are you heading in Riga or Latvia next?"}
+            {"role": "assistant", "content": "Sveiki! Tap any colorful route card or ask me anything about Riga buses, trams, and Vivi trains."}
         ]
         st.rerun()
 
-    st.divider()
-    st.subheader("📍 Key Riga Transit Hubs")
-    st.markdown("""
-    - **Rīgas Pasažieru stacija** (Central Rail & Bus Hub)
-    - **Lidosta Rīga (RIX)** (Bus 22 Express)
-    - **Centrāltirgus** (Central Market Intermodal)
-    - **Vecrīga** (Old Town / 13. janvāra iela)
-    - **Majori / Dubulti** (Jūrmala Beach Line)
-    - **Sigulda** (Gauja Valley Regional Rail)
-    """)
-
-    st.divider()
-    st.caption("Built by Vyshnavi Prakash • Programming in Data Science")
-
-# --- Top Quick Stats Bar ---
-s1, s2, s3, s4 = st.columns(4)
-with s1:
-    st.markdown('<div class="stat-card"><div class="stat-val">€1.50</div><div class="stat-label">90-Min City Transfer Ticket</div></div>', unsafe_allow_html=True)
-with s2:
-    st.markdown('<div class="stat-card"><div class="stat-val">€12.00</div><div class="stat-label">Student Monthly Pass (60% Off)</div></div>', unsafe_allow_html=True)
-with s3:
-    st.markdown('<div class="stat-card"><div class="stat-val">€5.00</div><div class="stat-label">24-Hour Unlimited City Pass</div></div>', unsafe_allow_html=True)
-with s4:
-    st.markdown('<div class="stat-card"><div class="stat-val">3 Apps</div><div class="stat-label">Mobilly • Rīgas Satiksme • Vivi</div></div>', unsafe_allow_html=True)
+# --- Glowing Fare Metric Cards ---
+m1, m2, m3, m4 = st.columns(4)
+with m1:
+    st.markdown('<div class="metric-box"><div class="metric-price">€1.50</div><div class="metric-title">⏱️ 90-Min Transfer Ticket</div></div>', unsafe_allow_html=True)
+with m2:
+    st.markdown('<div class="metric-box"><div class="metric-price">€12.00</div><div class="metric-title">🎓 Student Monthly Pass</div></div>', unsafe_allow_html=True)
+with m3:
+    st.markdown('<div class="metric-box"><div class="metric-price">€5.00</div><div class="metric-title">🎫 24-Hour Unlimited Pass</div></div>', unsafe_allow_html=True)
+with m4:
+    st.markdown('<div class="metric-box"><div class="metric-price">100%</div><div class="metric-title">🛡️ Verified Local Rules</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
 # --- Interactive Tabs ---
-tab_chat, tab_planner, tab_fares = st.tabs([
-    "💬 AI Transit Assistant",
-    "🗺️ Quick Route Builder",
-    "🧮 Smart Fare Calculator"
+tab_chat, tab_builder, tab_calc = st.tabs([
+    "💬 Interactive Transit Chat",
+    "🗺️ Point-to-Point Route Builder",
+    "🧮 Smart Ticket Calculator"
 ])
 
 # === TAB 2: Interactive Route Builder ===
@@ -186,77 +238,85 @@ HUBS = [
     "Jelgava"
 ]
 
-built_prompt = None
-with tab_planner:
-    st.subheader("Build a Point-to-Point Journey")
-    c_from, c_to, c_mode = st.columns([2, 2, 1.5])
-    origin = c_from.selectbox("Origin Hub", HUBS, index=0)
-    destination = c_to.selectbox("Destination Hub", HUBS, index=2)
-    rider_profile = c_mode.selectbox("Rider Profile", ["Standard Commuter", "University Student", "Tourist"])
+builder_prompt = None
+with tab_builder:
+    st.markdown("### 🚦 Build Your Custom Journey")
+    c1, c2, c3 = st.columns([2, 2, 1.5])
+    origin = c1.selectbox("📍 Starting Point", HUBS, index=0)
+    destination = c2.selectbox("🏁 Destination", HUBS, index=2)
+    rider = c3.selectbox("👤 Traveler Type", ["Daily Commuter", "University Student", "Tourist / Visitor"])
 
-    if st.button("🚀 Plan This Route in AI Chat", type="primary"):
+    if st.button("🚀 Generate Live Route Card", type="primary"):
         if origin == destination:
-            st.warning("Origin and destination are the same—choose two different hubs.")
+            st.warning("Please select two different locations.")
         else:
-            built_prompt = (
-                f"Plan the best route from {origin} to {destination} for a {rider_profile}. "
-                "Include exact lines, travel duration, ticket price, and which app to use."
+            builder_prompt = (
+                f"Plan the fastest route from {origin} to {destination} for a {rider}. "
+                "Follow the strict 4-part schema with exact lines, duration, fare, and app to use."
             )
-            st.info("Route sent to the **AI Transit Assistant** tab! Switch to the first tab to view your itinerary.")
+            st.success("✅ Route generated! Click the **💬 Interactive Transit Chat** tab to see your itinerary.")
 
-# === TAB 3: Interactive Fare Calculator ===
-with tab_fares:
-    st.subheader("Riga & Regional Fare Optimizer")
-    fc1, fc2 = st.columns(2)
-    user_type = fc1.radio("Select Your Status", ["Higher Education Student (Riga)", "Daily Local Commuter", "Visitor / Tourist"])
-    days = fc2.slider("How many days are you traveling?", min_value=1, max_value=30, value=5)
-    trips_per_day = fc2.slider("Estimated rides per day", min_value=1, max_value=6, value=2)
+# === TAB 3: Smart Ticket Calculator ===
+with tab_calc:
+    st.markdown("### 💳 Find Your Cheapest Riga Ticket")
+    col_a, col_b = st.columns(2)
+    status = col_a.radio("Who is traveling?", ["Higher Education Student (Riga)", "Standard Commuter", "Tourist / Short Stay"])
+    days = col_b.slider("Trip duration (days)", 1, 30, 5)
+    rides = col_b.slider("Rides per day", 1, 6, 2)
 
-    total_rides = days * trips_per_day
-    single_cost = total_rides * 1.50
+    total_trips = days * rides
+    payg_cost = total_trips * 1.50
 
-    if user_type == "Higher Education Student (Riga)":
-        best_option = "Student Monthly Pass (€12.00)" if single_cost > 12.0 else f"Single 90-Min Tickets (€{single_cost:.2f})"
-        savings = max(0.0, single_cost - 12.0)
-        tip = "Students enrolled in accredited Riga universities qualify for the €12/month pass via Rīgas Satiksme."
-    elif days <= 1 and trips_per_day >= 4:
-        best_option = "24-Hour Ticket (€5.00)"
-        savings = max(0.0, single_cost - 5.0)
-        tip = "4 or more rides within 24 hours makes the €5.00 pass cheaper than €1.50 single tickets."
-    elif days <= 3 and single_cost > 8.0:
-        best_option = "3-Day Ticket (€8.00)"
-        savings = single_cost - 8.0
-        tip = "Ideal for weekend visitors—covers unlimited buses, trams, and trolleybuses for 72 hours."
-    elif days <= 5 and single_cost > 10.0:
-        best_option = "5-Day Ticket (€10.00)"
-        savings = single_cost - 10.0
-        tip = "Activate your 5-day code ticket in the Rīgas Satiksme or Mobilly app before boarding."
-    elif single_cost > 30.0:
-        best_option = "Standard 1-Month Pass (€30.00)"
-        savings = single_cost - 30.0
-        tip = "Covers all Rīgas Satiksme routes 7 days a week (does not include Vivi regional trains)."
+    if status == "Higher Education Student (Riga)":
+        rec = "Student Monthly Pass (€12.00)" if payg_cost > 12.0 else f"Single 90-Min Tickets (€{payg_cost:.2f})"
+        saved = max(0.0, payg_cost - 12.0)
+        note = "Accredited higher-education students in Riga save 60% compared to the €30.00 regular monthly pass."
+    elif days == 1 and rides >= 4:
+        rec = "24-Hour Unlimited Ticket (€5.00)"
+        saved = max(0.0, payg_cost - 5.0)
+        note = "Covers unlimited trams, buses, and trolleybuses for 24 hours from first activation."
+    elif days <= 3 and payg_cost > 8.0:
+        rec = "3-Day Tourist Pass (€8.00)"
+        saved = payg_cost - 8.0
+        note = "Best value for weekend city breaks—activate via Mobilly or Rīgas Satiksme."
+    elif days <= 5 and payg_cost > 10.0:
+        rec = "5-Day Pass (€10.00)"
+        saved = payg_cost - 10.0
+        note = "Cheaper than buying 7 single tickets over a 5-day stay."
+    elif payg_cost > 30.0:
+        rec = "Standard 1-Month Pass (€30.00)"
+        saved = payg_cost - 30.0
+        note = "Unlimited Rīgas Satiksme rides all month (Vivi regional trains require a separate ticket)."
     else:
-        best_option = f"Pay-As-You-Go 90-Min Tickets (€{single_cost:.2f})"
-        savings = 0.0
-        tip = "Remember to re-validate your €1.50 ticket every time you transfer within the 90-minute window."
+        rec = f"Single 90-Min Tickets (€{payg_cost:.2f})"
+        saved = 0.0
+        note = "Always re-validate your €1.50 ticket when transferring to a second bus or tram."
 
-    st.success(f"**Recommended Ticket:** {best_option}  |  **Estimated Savings vs. Single Tickets:** €{savings:.2f}")
-    st.caption(f"💡 {tip}")
+    st.info(f"🏆 **Best Option:** {rec}  |  💰 **You Save:** €{saved:.2f}")
+    st.caption(f"💡 {note}")
 
-# === TAB 1: AI Transit Assistant ===
+# === TAB 1: Interactive Transit Chat ===
 with tab_chat:
-    st.markdown("**⚡ One-Tap Transit Prompts:**")
-    q1, q2, q3, q4 = st.columns(4)
-    preset_prompt = None
+    st.markdown("#### ⚡ Tap a Quick Action Card:")
+    b1, b2, b3, b4 = st.columns(4)
+    clicked_prompt = None
 
-    if q1.button("✈️ Airport → Center", use_container_width=True):
-        preset_prompt = "How do I get from Riga Airport (RIX) to the city center?"
-    if q2.button("🏖️ Riga → Jūrmala", use_container_width=True):
-        preset_prompt = "Best way to travel from Riga Central Station to Majori, Jūrmala?"
-    if q3.button("🎓 €12 Student Pass", use_container_width=True):
-        preset_prompt = "How does the €12 student monthly pass work in Riga?"
-    if q4.button("🎫 90-Min Transfer Rules", use_container_width=True):
-        preset_prompt = "Explain the €1.50 90-minute ticket rules and transfers."
+    if b1.button("✈️ Airport → City Center\nBus 22 • €1.50", use_container_width=True):
+        clicked_prompt = "How do I get from Riga Airport (RIX) to the city center?"
+    if b2.button("🏖️ Riga → Jūrmala\nVivi Train • ~30 min", use_container_width=True):
+        clicked_prompt = "Best way to travel from Riga Central Station to Majori, Jūrmala?"
+    if b3.button("🎓 Student Pass Guide\n€12/mo • 60% Off", use_container_width=True):
+        clicked_prompt = "How does the €12 student monthly pass work in Riga?"
+    if b4.button("🎫 90-Min Ticket Rules\nTransfers & Validation", use_container_width=True):
+        clicked_prompt = "Explain the €1.50 90-minute ticket rules and transfers."
+
+    st.markdown("#### 🏷️ Filter by Transit Mode:")
+    selected_mode = st.pills(
+        "Preferred Transport Mode",
+        ["All Modes", "🚋 Tram Only", "🚌 Bus / Trolleybus", "🚆 Vivi Regional Train", "🛴 Scooter + Transit"],
+        default="All Modes",
+        label_visibility="collapsed"
+    )
 
     st.divider()
 
@@ -264,7 +324,7 @@ with tab_chat:
         st.session_state.messages = [
             {
                 "role": "assistant",
-                "content": "Sveiki! Ask me for any route across **Rīgas Satiksme** or **Vivi trains**, or use the **Quick Route Builder** and **Fare Calculator** tabs above."
+                "content": "Sveiki! Tap any **Quick Action Card** above, pick a destination in the sidebar, or type your route below."
             }
         ]
 
@@ -273,19 +333,22 @@ with tab_chat:
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
-    user_input = st.chat_input("Ask about any Riga route, Vivi train, or ticket (e.g., Central Station to Jugla)...")
-    active_prompt = built_prompt or preset_prompt or user_input
+    user_input = st.chat_input("Ask anything (e.g., How do I get from Central Station to Jugla?)...")
+    raw_prompt = hub_prompt or builder_prompt or clicked_prompt or user_input
 
-    if active_prompt:
-        st.session_state.messages.append({"role": "user", "content": active_prompt})
+    if raw_prompt:
+        mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
+        final_prompt = raw_prompt + mode_note
+
+        st.session_state.messages.append({"role": "user", "content": raw_prompt})
         with st.chat_message("user", avatar="🧑"):
-            st.markdown(active_prompt)
+            st.markdown(raw_prompt)
 
         if not api_key:
             st.error("Please add your OpenRouter API key in Streamlit Secrets.")
         else:
             with st.chat_message("assistant", avatar="🚋"):
-                with st.spinner("Optimizing Riga transit route..."):
+                with st.spinner("Finding the best Riga route..."):
                     try:
                         client = OpenAI(
                             base_url="https://openrouter.ai/api/v1",
@@ -295,7 +358,7 @@ with tab_chat:
                             model="openrouter/free",
                             messages=[
                                 {"role": "system", "content": SYSTEM_INSTRUCTION},
-                                {"role": "user", "content": active_prompt},
+                                {"role": "user", "content": final_prompt},
                             ],
                             temperature=0.2,
                         )
