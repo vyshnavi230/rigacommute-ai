@@ -5,3 +5,4 @@ streamlit-folium>=0.22.0
 requests>=2.31.0
 gtfs-realtime-bindings>=1.0.0
 streamlit-geolocation>=0.0.10
+streamlit-searchbox>=0.1.17
