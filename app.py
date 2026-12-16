@@ -6,6 +6,7 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from openai import OpenAI
+from streamlit_geolocation import streamlit_geolocation
 from riga_transit_data import RIGA_TRANSIT_KNOWLEDGE
 
 # --- Page Config ---
@@ -46,9 +47,7 @@ def build_live_gps_context(user_text: str) -> str:
     if not vehicles:
         return "LIVE GPS STATUS: Rīgas Satiksme live GPS feed is temporarily unreachable."
 
-    # Find route numbers mentioned in prompt (e.g., "Bus 22", "Tram 1", "route 3")
     mentioned_routes = set(re.findall(r"\b(?:bus|tram|trolleybus|route|line)?\s*(\d{1,2}[a-zA-Z]?)\b", user_text, re.IGNORECASE))
-    # Filter out numbers like "90" (90-min ticket) or "12" (€12 pass) unless paired with transit words
     route_hits = []
     for r in mentioned_routes:
         matches = [v for v in vehicles if v["route"].lower() == r.lower()]
@@ -185,11 +184,17 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- Isolated Google Maps Embed Helper ---
+# --- Smart Google Maps Embed Helper (Supports Exact GPS Coordinates & Place Names) ---
+def format_gmaps_param(location_str: str) -> str:
+    """Formats either 'lat,lon' coordinates or a named Riga place for Google Maps."""
+    if re.match(r"^-?\d+\.\d+,\s*-?\d+\.\d+$", location_str.strip()):
+        return urllib.parse.quote(location_str.strip())
+    return urllib.parse.quote(f"{location_str.strip()}, Latvia")
+
 @st.fragment
 def render_google_map(origin_name: str, dest_name: str, height: int = 450):
-    saddr = urllib.parse.quote(f"{origin_name}, Latvia")
-    daddr = urllib.parse.quote(f"{dest_name}, Latvia")
+    saddr = format_gmaps_param(origin_name)
+    daddr = format_gmaps_param(dest_name)
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
@@ -205,7 +210,7 @@ STRICT OUTPUT FORMAT:
 Every route or transit recommendation MUST follow this exact 4-part structure using Markdown:
 
 ### 1. 🚏 Recommended Route
-- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train), transfer hubs, and the exact live GPS active vehicle count provided in the LIVE TELEMETRY block.
+- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train), transfer hubs, and the exact live GPS active vehicle count provided in the LIVE TELEMETRY block. If the user provided GPS coordinates, identify the nearest major Riga stop/area and recommend the best line from there.
 
 ### 2. ⏱️ Duration & Frequency
 - Provide estimated travel time and typical departure intervals.
@@ -222,13 +227,15 @@ if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": "Sveiki! Tap any **Quick Action Card**, pick a hub on the left, or open the **🗺️ Google Maps Route Planner** tab to see real Google Maps transit directions."
+            "content": "Sveiki! Tap any **Quick Action Card**, pick a hub on the left, or open the **🗺️ Google Maps Route Planner** tab to detect your live GPS location."
         }
     ]
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
 if "map_route" not in st.session_state:
     st.session_state.map_route = ("Riga Airport (RIX)", "Rīgas Pasažieru stacija (Central Station)")
+if "user_gps" not in st.session_state:
+    st.session_state.user_gps = None  # Stores "lat,lon" string once detected
 
 def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
     st.session_state.pending_prompt = prompt_text
@@ -239,7 +246,7 @@ def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
 st.markdown("""
 <div class="hero-card">
     <div class="hero-title">🚋 RigaCommute AI</div>
-    <div class="hero-sub">Next-Gen Multimodal Transit, Live Google Maps & Smart Fare Navigator for Riga & Latvia</div>
+    <div class="hero-sub">Next-Gen Multimodal Transit, Auto-GPS Google Maps & Smart Fare Navigator for Riga & Latvia</div>
     <div class="pill-container">
         <span class="mode-pill pill-tram">🚋 Rīgas Satiksme Trams</span>
         <span class="mode-pill pill-bus">🚌 City Buses & Trolleybuses</span>
@@ -254,34 +261,38 @@ with st.sidebar:
     st.markdown("## 🧭 Explore Riga Hubs")
     st.caption("Tap any destination to view its route & Google Map:")
 
+    default_start = st.session_state.user_gps if st.session_state.user_gps else "Rīgas Pasažieru stacija"
+
     if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
+        origin_hub = st.session_state.user_gps or "Riga Airport (RIX)"
+        dest_hub = "Riga Airport (RIX)" if st.session_state.user_gps else "Rīgas Pasažieru stacija"
         queue_prompt(
-            "How do I get between Riga Airport (RIX) and Riga Central Station using Bus 22? Give live Bus 22 status and ticket rules.",
-            "Riga Airport (RIX)",
-            "Rīgas Pasažieru stacija",
+            f"How do I get from {origin_hub} to {dest_hub}? Give live Bus 22 status and ticket rules.",
+            origin_hub,
+            dest_hub,
         )
     if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
         queue_prompt(
-            "Best transit or walking routes from Central Station to Old Town (Vecrīga) using Tram 1 or Bus 3?",
-            "Rīgas Pasažieru stacija",
+            f"Best transit or walking routes from {default_start} to Old Town (Vecrīga) using Tram 1 or Bus 3?",
+            default_start,
             "Vecrīga, Riga",
         )
     if st.button("🏖️ Jūrmala (Majori Beach)", key="hub_jurmala", use_container_width=True):
         queue_prompt(
-            "How do I travel from Riga Central Station to Majori beach in Jūrmala by Vivi train?",
-            "Rīgas Pasažieru stacija",
+            f"How do I travel from {default_start} to Majori beach in Jūrmala by Vivi train?",
+            default_start,
             "Majori, Jūrmala",
         )
     if st.button("🌲 Sigulda (Gauja Valley)", key="hub_sigulda", use_container_width=True):
         queue_prompt(
-            "How do I get from Riga to Sigulda by Vivi train, and what does the ticket cost?",
-            "Rīgas Pasažieru stacija",
+            f"How do I get from {default_start} to Sigulda by Vivi train, and what does the ticket cost?",
+            default_start,
             "Sigulda",
         )
     if st.button("🛒 Centrāltirgus (Central Market)", key="hub_market", use_container_width=True):
         queue_prompt(
-            "Which trams and buses stop at Centrāltirgus and how do transfers work?",
-            "Riga Airport (RIX)",
+            f"Best transit route from {default_start} to Rīgas Centrāltirgus and how do transfers work?",
+            default_start,
             "Rīgas Centrāltirgus",
         )
 
@@ -321,7 +332,7 @@ with m2:
 with m3:
     st.markdown('<div class="metric-box"><div class="metric-price">€5.00</div><div class="metric-title">🎫 24-Hour Unlimited Pass</div></div>', unsafe_allow_html=True)
 with m4:
-    st.markdown('<div class="metric-box"><div class="metric-price">Live GPS</div><div class="metric-title">🗺️ Rīgas Satiksme + Maps</div></div>', unsafe_allow_html=True)
+    st.markdown('<div class="metric-box"><div class="metric-price">Auto-GPS</div><div class="metric-title">📍 Live Location + Maps</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
@@ -333,6 +344,8 @@ tab_chat, tab_map, tab_calc = st.tabs([
 ])
 
 HUB_LIST = [
+    "📍 Use My Live GPS Location",
+    "Type Custom Location...",
     "Riga Airport (RIX)",
     "Rīgas Pasažieru stacija",
     "Vecrīga, Riga",
@@ -345,21 +358,44 @@ HUB_LIST = [
     "Jelgava",
 ]
 
-# === TAB 2: Google Maps Route Planner ===
+# === TAB 2: Google Maps Route Planner with Auto-Location ===
 with tab_map:
     st.markdown("### 🗺️ Live Google Maps Transit View")
-    st.caption("Select any hub or enter your exact street/landmark in Riga to see real Google Maps transit routes.")
+    st.caption("Click the location target button below to auto-detect your current GPS position as your starting point.")
+
+    col_gps_btn, col_gps_status = st.columns([1, 3])
+    with col_gps_btn:
+        loc_data = streamlit_geolocation()
+    with col_gps_status:
+        if loc_data and loc_data.get("latitude") is not None and loc_data.get("longitude") is not None:
+            lat_val = round(loc_data["latitude"], 6)
+            lon_val = round(loc_data["longitude"], 6)
+            st.session_state.user_gps = f"{lat_val},{lon_val}"
+            st.success(f"📍 Live Location Detected: **{lat_val}, {lon_val}** (Accuracy: ~{round(loc_data.get('accuracy', 0))}m)")
+        elif st.session_state.user_gps:
+            st.info(f"📍 Using Saved Live GPS: **{st.session_state.user_gps}**")
+        else:
+            st.info("👆 Click the **location icon** on the left to detect where you are right now.")
 
     col_o, col_d = st.columns(2)
     with col_o:
-        origin_choice = st.selectbox("📍 Your Starting Location", ["Type Custom Location..."] + HUB_LIST, index=1)
-        if origin_choice == "Type Custom Location...":
+        default_o_idx = 0 if st.session_state.user_gps else 3
+        origin_choice = st.selectbox("📍 Your Starting Location", HUB_LIST, index=default_o_idx)
+
+        if origin_choice == "📍 Use My Live GPS Location":
+            if st.session_state.user_gps:
+                origin_val = st.session_state.user_gps
+            else:
+                st.warning("Click the location button above first, or pick a hub below.")
+                origin_val = "Rīgas Pasažieru stacija"
+        elif origin_choice == "Type Custom Location...":
             origin_val = st.text_input("Enter starting address or landmark", value="Latgale Suburb, Riga")
         else:
             origin_val = origin_choice
 
     with col_d:
-        dest_choice = st.selectbox("🏁 Destination", ["Type Custom Location..."] + HUB_LIST, index=3)
+        dest_options = [h for h in HUB_LIST if h != "📍 Use My Live GPS Location"]
+        dest_choice = st.selectbox("🏁 Destination", dest_options, index=3)
         if dest_choice == "Type Custom Location...":
             dest_val = st.text_input("Enter destination address or landmark", value="Arena Riga")
         else:
@@ -369,19 +405,19 @@ with tab_map:
     if c_btn1.button("🚀 Get AI Route + Update Map", key="map_go_btn", type="primary", use_container_width=True):
         if origin_val and dest_val and origin_val != dest_val:
             queue_prompt(
-                f"Plan the best transit route from {origin_val} to {dest_val} in Riga/Latvia. "
+                f"Plan the best transit route from my current location ({origin_val}) to {dest_val} in Riga/Latvia. "
                 "Follow the strict 4-part schema with exact bus/tram/train lines, duration, fare, and app to use.",
                 origin_val,
                 dest_val,
             )
             st.success("✅ Route queued! Switch to **💬 Interactive Transit Chat** for the 4-part breakdown, or view the live Google Map below.")
         else:
-            st.warning("Please enter two different locations.")
+            st.warning("Please choose a destination different from your starting location.")
 
     full_gmaps_url = (
         "https://www.google.com/maps/dir/?api=1"
-        f"&origin={urllib.parse.quote(origin_val + ', Latvia')}"
-        f"&destination={urllib.parse.quote(dest_val + ', Latvia')}"
+        f"&origin={format_gmaps_param(origin_val)}"
+        f"&destination={format_gmaps_param(dest_val)}"
         "&travelmode=transit"
     )
     c_btn2.link_button("📲 Open Full Screen in Google Maps App", full_gmaps_url, use_container_width=True)
@@ -466,13 +502,14 @@ with tab_chat:
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
-    user_input = st.chat_input("Ask anything (e.g., How many Bus 22 vehicles are running right now?)...")
+    user_input = st.chat_input("Ask anything (e.g., How do I get from my location to Old Town?)...")
     active_prompt = st.session_state.pending_prompt or user_input
 
     if active_prompt:
         st.session_state.pending_prompt = None
         mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
-        final_prompt = active_prompt + mode_note
+        gps_note = f" [User's current live GPS coordinates: {st.session_state.user_gps}]" if st.session_state.user_gps else ""
+        final_prompt = active_prompt + mode_note + gps_note
 
         st.session_state.messages.append({"role": "user", "content": active_prompt})
         with st.chat_message("user", avatar="🧑"):
@@ -483,20 +520,17 @@ with tab_chat:
         else:
             with st.chat_message("assistant", avatar="🚋"):
                 try:
-                    # 1. Fetch real-time Rīgas Satiksme GPS data directly in Python (0 extra LLM calls)
                     live_telemetry = build_live_gps_context(active_prompt)
                     full_system_prompt = f"{BASE_SYSTEM_INSTRUCTION}\n\n{live_telemetry}"
 
                     client = get_openrouter_client(api_key)
 
-                    # 2. Single streaming call with automatic fallback models to prevent 429 errors
                     fallback_models = [
                         model_choice,
                         "nvidia/nemotron-3.5-lightning:free",
                         "qwen/qwen3.8-27b:free",
                         "openrouter/free",
                     ]
-                    # Remove duplicates while preserving order
                     unique_models = list(dict.fromkeys(fallback_models))
 
                     stream = client.chat.completions.create(
@@ -512,7 +546,6 @@ with tab_chat:
                     reply = st.write_stream(stream)
                     st.session_state.messages.append({"role": "assistant", "content": reply})
 
-                    # Embed real Google Maps route right below the AI reply
                     map_o, map_d = st.session_state.map_route
                     with st.expander(f"🗺️ View Live Google Maps Route: {map_o} → {map_d}", expanded=True):
                         render_google_map(map_o, map_d, height=360)
