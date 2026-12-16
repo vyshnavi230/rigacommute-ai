@@ -17,23 +17,44 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Automatic Location Detection (Runs immediately on load + upgrades with exact GPS) ---
+# --- Reverse Geocoding: Converts Raw Coordinates into Exact Riga Street & Neighborhood Name ---
+@st.cache_data(ttl=3600, show_spinner=False)
+def reverse_geocode_coords(lat: float, lon: float) -> str:
+    """Converts (lat, lon) into a clean human-readable Riga street & district name."""
+    try:
+        url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=16&addressdetails=1"
+        headers = {"User-Agent": "RigaCommuteAI/1.0"}
+        resp = requests.get(url, headers=headers, timeout=4)
+        if resp.status_code == 200:
+            addr = resp.json().get("address", {})
+            road = addr.get("road") or addr.get("pedestrian") or addr.get("suburb") or addr.get("neighbourhood")
+            district = addr.get("suburb") or addr.get("neighbourhood") or addr.get("city_district") or addr.get("city") or "Rīga"
+            if road and district and road.lower() != district.lower():
+                return f"{road}, {district}, Rīga"
+            if road:
+                return f"{road}, Rīga"
+            return f"{district}, Rīga"
+    except Exception:
+        pass
+    return "Centrs (Central Riga), Rīga"
+
+# --- Automatic Location Detection on Page Load ---
 @st.cache_data(ttl=3600, show_spinner=False)
 def detect_initial_location() -> tuple[str, str]:
-    """Auto-detects visitor's approximate location on page load so it never defaults to Riga Airport."""
+    """Auto-detects visitor's location and returns (coords_for_maps, exact_place_name)."""
     try:
         resp = requests.get("https://ipapi.co/json/", timeout=3)
         if resp.status_code == 200:
             data = resp.json()
             lat = data.get("latitude")
             lon = data.get("longitude")
-            city = data.get("city", "Riga")
-            country = data.get("country_name", "Latvia")
             if lat and lon:
-                return f"{round(float(lat), 5)},{round(float(lon), 5)}", f"{city}, {country} (Auto-Detected)"
+                lat_f, lon_f = round(float(lat), 5), round(float(lon), 5)
+                place_name = reverse_geocode_coords(lat_f, lon_f)
+                return f"{lat_f},{lon_f}", place_name
     except Exception:
         pass
-    return "56.9496,24.1052", "Riga City Center (Default)"
+    return "56.9496,24.1052", "Stacijas laukums, Centrs, Rīga"
 
 # --- Live Rīgas Satiksme Telemetry (Cached 20s for real-time speed) ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
@@ -63,7 +84,7 @@ def build_live_gps_context(user_text: str) -> str:
     """Extracts any route numbers mentioned by the user and returns live GPS counts."""
     vehicles = fetch_all_live_vehicles()
     if not vehicles:
-        return "LIVE GPS STATUS: Rīgas Satiksme live GPS feed is active (check Google Maps below for exact departures)."
+        return "LIVE GPS STATUS: Rīgas Satiksme live GPS feed is active."
 
     mentioned_routes = set(re.findall(r"\b(?:bus|tram|trolleybus|route|line)?\s*(\d{1,2}[a-zA-Z]?)\b", user_text, re.IGNORECASE))
     route_hits = []
@@ -82,28 +103,29 @@ def build_live_gps_context(user_text: str) -> str:
     return "\n".join(summary)
 
 # --- Extract Destination & Origin From Free-Text Chat ---
-def update_map_from_chat(prompt_text: str, current_loc: str):
+def update_map_from_chat(prompt_text: str, current_coords: str):
     """Updates st.session_state.map_route dynamically whenever the user types a destination in chat."""
-    m_to_from = re.search(r"\bto\s+(.+?)\s+from\s+(.+?)(?:[?.!]|$)", prompt_text, re.IGNORECASE)
-    m_from_to = re.search(r"\bfrom\s+(.+?)\s+to\s+(.+?)(?:[?.!]|$)", prompt_text, re.IGNORECASE)
-    m_to_only = re.search(r"\b(?:to|visit|reach|near|around)\s+([A-Za-zĀ-ž0-9\s\(\)\-]+?)(?:[?.!]|$)", prompt_text, re.IGNORECASE)
+    cleaned_prompt = re.sub(r"\b(?:i\s+want\s+to\s+go|how\s+do\s+i\s+get|how\s+to\s+go|take\s+me|route)\b", "", prompt_text, flags=re.IGNORECASE).strip()
+    m_to_from = re.search(r"\bto\s+(.+?)\s+from\s+(.+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
+    m_from_to = re.search(r"\bfrom\s+(.+?)\s+to\s+(.+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
+    m_to_only = re.search(r"\b(?:to|visit|reach|near|around)\s+([A-Za-zĀ-ž0-9\s\(\)\-]+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
 
     if m_to_from:
         dest = m_to_from.group(1).strip()
         orig = m_to_from.group(2).strip()
         if any(w in orig.lower() for w in ["my location", "here", "current", "where i am"]):
-            orig = current_loc
+            orig = current_coords
         st.session_state.map_route = (orig, dest)
     elif m_from_to:
         orig = m_from_to.group(1).strip()
         dest = m_from_to.group(2).strip()
         if any(w in orig.lower() for w in ["my location", "here", "current", "where i am"]):
-            orig = current_loc
+            orig = current_coords
         st.session_state.map_route = (orig, dest)
     elif m_to_only:
         dest = re.sub(r"\s+from\s+my\s+location.*$", "", m_to_only.group(1), flags=re.IGNORECASE).strip()
         if len(dest) > 2:
-            st.session_state.map_route = (current_loc, dest)
+            st.session_state.map_route = (current_coords, dest)
 
 # --- Cached OpenRouter Client ---
 @st.cache_resource
@@ -215,7 +237,7 @@ def format_gmaps_param(location_str: str) -> str:
     clean = location_str.strip()
     if re.match(r"^-?\d+\.\d+,\s*-?\d+\.\d+$", clean):
         return urllib.parse.quote(clean)
-    if "latvia" not in clean.lower() and "riga" not in clean.lower():
+    if "latvia" not in clean.lower() and "riga" not in clean.lower() and "rīga" not in clean.lower():
         return urllib.parse.quote(f"{clean}, Riga, Latvia")
     return urllib.parse.quote(clean)
 
@@ -226,38 +248,38 @@ def render_google_map(origin_name: str, dest_name: str, height: int = 420):
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
-# --- System Prompt ---
+# --- System Prompt (Strictly Uses Place Names, Never Coordinates!) ---
 BASE_SYSTEM_INSTRUCTION = f"""
 You are RigaCommute AI, a smart urban mobility and city guide assistant for Riga and Latvia.
 Verified local fare & hub reference:
 {RIGA_TRANSIT_KNOWLEDGE}
 
-RULES:
-- Be concise, direct, and practical (around 100–140 words total). Never leave the response blank.
-- Always specify the exact Bus, Tram, Trolleybus, or Vivi Train numbers, travel time, frequency/operating hours, and ticket price.
-- The user's starting coordinates (lat,lon) are provided—identify the Riga neighborhood/area near those coordinates and route from there (NOT from Riga Airport unless they ask for the airport).
-- Note: Origo Shopping Center is located at Stacijas laukums 2 (connected to Riga Central Station / Rīgas Pasažieru stacija).
+CRITICAL RULES:
+- NEVER write raw GPS numbers or latitude/longitude coordinates in your response. Always refer to the user's starting location by its exact human-readable street/district name provided.
+- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the specific destination requested (for example: for Domina Shopping / Domina Mall, recommend Trolleybus 17, 18, 23 or Bus 5, 15, 49 depending on direction; for Origo Mall, recommend Bus 22, Tram 1/7, or Central Station).
+- Keep your answer concise, direct, and practical (around 100–140 words total).
 - ALWAYS follow this exact 5-bullet format:
 
-* **🚏 Best Route & Lines:** Exact Bus/Tram/Trolleybus/Train numbers from the user's current area, boarding stop, transfer (if any), and live GPS count if available.
+* **🚏 Best Route & Lines:** Exact Bus/Tram/Trolleybus/Train numbers from the user's named starting location to the exact destination stop, plus live GPS vehicle count if available.
 * **⏱️ Timings & Frequency:** Estimated travel duration, interval (e.g., every 10–15 min), and service hours (~05:30–23:30).
 * **🎫 Ticket & App:** Exact fare (€1.50 90-min ticket, €12 student pass, or Vivi fare) and app (Mobilly / Rīgas Satiksme / Vivi).
-* **🍽️ Best Food Spots Nearby:** 2–3 great cafes, restaurants, or local food spots right near the destination.
-* **📍 Top Places Nearby:** 2 notable attractions, landmarks, or shopping spots within walking distance of the destination.
+* **🍽️ Best Food Spots Nearby:** 2–3 specific cafes, restaurants, or food spots located right inside or next to the requested destination.
+* **📍 Top Places Nearby:** 2 notable landmarks, shops, or parks within walking distance of the requested destination.
 """
 
 # --- Initialize Auto-Location & Session State ---
-auto_coords, auto_label = detect_initial_location()
+auto_coords, auto_place_name = detect_initial_location()
 
 if "user_gps" not in st.session_state or not st.session_state.user_gps:
     st.session_state.user_gps = auto_coords
-    st.session_state.gps_source = auto_label
+if "user_place_name" not in st.session_state or not st.session_state.user_place_name:
+    st.session_state.user_place_name = auto_place_name
 
 if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": f"Sveiki! Your current location is set to **{st.session_state.gps_source}** (`{st.session_state.user_gps}`). Ask for any destination (e.g., *\"How do I go to Origo Mall?\"*) or tap a Quick Action Card below."
+            "content": f"Sveiki! Your current starting location is **{st.session_state.user_place_name}**. Ask for any destination (e.g., *\"How do I go to Domina Mall?\"*) or tap a Quick Action Card below."
         }
     ]
 if "pending_prompt" not in st.session_state:
@@ -284,7 +306,7 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Top Live Location Bar ---
+# --- Top Live Location Bar (Displays Human-Readable Place Name Only) ---
 gps_col1, gps_col2 = st.columns([0.6, 3.4])
 with gps_col1:
     loc_data = streamlit_geolocation()
@@ -295,48 +317,49 @@ with gps_col2:
         new_gps = f"{lat_val},{lon_val}"
         if st.session_state.user_gps != new_gps:
             st.session_state.user_gps = new_gps
-            st.session_state.gps_source = "Exact Browser GPS"
+            st.session_state.user_place_name = reverse_geocode_coords(lat_val, lon_val)
             st.session_state.map_route = (new_gps, st.session_state.map_route[1])
-        st.success(f"📍 **Exact Browser GPS Active:** `{new_gps}`")
+        st.success(f"📍 **Your Current Location:** **{st.session_state.user_place_name}**")
     else:
-        st.success(f"📍 **Starting Location Auto-Set:** `{st.session_state.user_gps}` — {st.session_state.gps_source} *(tap icon on left for pinpoint GPS)*")
+        st.success(f"📍 **Your Current Location:** **{st.session_state.user_place_name}** *(tap the target icon on the left to refresh exact street GPS)*")
 
-current_loc = st.session_state.user_gps
+current_coords = st.session_state.user_gps
+current_place = st.session_state.user_place_name
 
 # --- Sidebar with Clickable Hub Buttons ---
 with st.sidebar:
     st.markdown("## 🧭 Explore Riga Hubs")
-    st.caption(f"Routing from your current location (`{current_loc}`):")
+    st.caption(f"Routing from **{current_place}**:")
 
-    if st.button("🛍️ Origo Shopping Center", key="hub_origo", use_container_width=True):
+    if st.button("🛍️ Domina Shopping Mall", key="hub_domina", use_container_width=True):
         queue_prompt(
-            f"How do I go to Origo Shopping Center from my current location ({current_loc})? Give exact bus/tram/train lines, timings, ticket rules, and best food spots nearby.",
-            current_loc,
+            f"How do I go to Domina Shopping Mall (Ieriķu iela 3) from {current_place}? Give exact bus/trolleybus lines, timings, ticket rules, and best food spots nearby.",
+            current_coords,
+            "Domina Shopping, Riga",
+        )
+    if st.button("🏬 Origo Shopping Center", key="hub_origo", use_container_width=True):
+        queue_prompt(
+            f"How do I go to Origo Shopping Center from {current_place}? Give exact bus/tram/train lines, timings, ticket rules, and best food spots nearby.",
+            current_coords,
             "Origo Shopping Center, Riga",
         )
     if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
         queue_prompt(
-            f"How do I get to Riga Airport (RIX) from my current location ({current_loc}) using Bus 22? Include timings and food spots.",
-            current_loc,
+            f"How do I get to Riga Airport (RIX) from {current_place} using Bus 22? Include timings and food spots.",
+            current_coords,
             "Riga Airport (RIX)",
         )
     if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
         queue_prompt(
-            f"Best bus, tram, or walking route from my current location ({current_loc}) to Old Town (Vecrīga), plus best food spots nearby?",
-            current_loc,
+            f"Best bus, tram, or walking route from {current_place} to Old Town (Vecrīga), plus best food spots nearby?",
+            current_coords,
             "Vecrīga, Riga",
         )
     if st.button("🏖️ Jūrmala (Majori Beach)", key="hub_jurmala", use_container_width=True):
         queue_prompt(
-            f"How do I travel from my current location ({current_loc}) to Majori beach in Jūrmala by Vivi train, timings, and cafes nearby?",
-            current_loc,
+            f"How do I travel from {current_place} to Majori beach in Jūrmala by Vivi train, timings, and cafes nearby?",
+            current_coords,
             "Majori, Jūrmala",
-        )
-    if st.button("🛒 Centrāltirgus (Central Market)", key="hub_market", use_container_width=True):
-        queue_prompt(
-            f"Which trams and buses go from my current location ({current_loc}) to Rīgas Centrāltirgus, timings, and best food stalls?",
-            current_loc,
-            "Rīgas Centrāltirgus",
         )
 
     st.divider()
@@ -350,16 +373,17 @@ with st.sidebar:
     model_choice = st.selectbox(
         "AI Model (Auto-Fallback)",
         [
-            "nvidia/nemotron-3.5-lightning:free",
-            "qwen/qwen3.8-27b:free",
             "openrouter/free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "google/gemma-3-27b-it:free",
+            "mistralai/mistral-small-3.1-24b-instruct:free",
         ],
         index=0,
     )
 
     if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
         st.session_state.messages = [
-            {"role": "assistant", "content": f"Sveiki! Starting from your location (`{current_loc}`). Where would you like to go?"}
+            {"role": "assistant", "content": f"Sveiki! Starting from **{current_place}**. Where would you like to go?"}
         ]
         st.session_state.pending_prompt = None
         st.rerun()
@@ -373,7 +397,8 @@ with m2:
 with m3:
     st.markdown('<div class="metric-box"><div class="metric-price">€5.00</div><div class="metric-title">🎫 24-Hour Unlimited Pass</div></div>', unsafe_allow_html=True)
 with m4:
-    st.markdown('<div class="metric-box"><div class="metric-price">Live GPS</div><div class="metric-title">📍 Your Current Location</div></div>', unsafe_allow_html=True)
+    short_district = current_place.split(",")[0]
+    st.markdown(f'<div class="metric-box"><div class="metric-price">{short_district}</div><div class="metric-title">📍 Your Current Area</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
@@ -385,8 +410,9 @@ tab_chat, tab_map, tab_calc = st.tabs([
 ])
 
 HUB_LIST = [
-    f"📍 My Current Location ({current_loc})",
+    f"📍 My Current Location ({current_place})",
     "Type Custom Location...",
+    "Domina Shopping, Riga",
     "Origo Shopping Center, Riga",
     "Riga Airport (RIX)",
     "Rīgas Pasažieru stacija",
@@ -395,7 +421,6 @@ HUB_LIST = [
     "Jugla, Riga",
     "Imanta, Riga",
     "Majori, Jūrmala",
-    "Sigulda",
 ]
 
 # === TAB 2: Google Maps Route Planner ===
@@ -407,17 +432,20 @@ with tab_map:
         origin_choice = st.selectbox("📍 Your Starting Location", HUB_LIST, index=0)
 
         if origin_choice.startswith("📍 My Current Location"):
-            origin_val = current_loc
+            origin_val = current_coords
+            origin_display = current_place
         elif origin_choice == "Type Custom Location...":
-            origin_val = st.text_input("Enter starting address or landmark", value="Latgale Suburb, Riga")
+            origin_val = st.text_input("Enter starting address or landmark", value=current_place)
+            origin_display = origin_val
         else:
             origin_val = origin_choice
+            origin_display = origin_choice
 
     with col_d:
         dest_options = [h for h in HUB_LIST if not h.startswith("📍 My Current Location")]
         dest_choice = st.selectbox("🏁 Destination", dest_options, index=1)
         if dest_choice == "Type Custom Location...":
-            dest_val = st.text_input("Enter destination address or landmark", value="Origo Shopping Center, Riga")
+            dest_val = st.text_input("Enter destination address or landmark", value="Domina Shopping, Riga")
         else:
             dest_val = dest_choice
 
@@ -425,7 +453,7 @@ with tab_map:
     if c_btn1.button("🚀 Get AI Route + Food Spots", key="map_go_btn", type="primary", use_container_width=True):
         if origin_val and dest_val and origin_val != dest_val:
             queue_prompt(
-                f"Best transit route from {origin_val} to {dest_val} in Riga/Latvia? Include exact bus/tram/train lines, timings, ticket, and best food spots nearby.",
+                f"Best transit route from {origin_display} to {dest_val} in Riga/Latvia? Include exact bus/tram/train lines, timings, ticket, and best food spots nearby.",
                 origin_val,
                 dest_val,
             )
@@ -489,24 +517,28 @@ with tab_chat:
     st.markdown("#### ⚡ Tap a Quick Action Card:")
     b1, b2, b3, b4 = st.columns(4)
 
-    if b1.button("🛍️ To Origo Mall", key="card_origo", use_container_width=True):
+    if b1.button("🛍️ To Domina Mall", key="card_domina", use_container_width=True):
         queue_prompt(
-            f"How do I go to Origo Shopping Center from my current location ({current_loc})? Give exact bus/tram/train lines, timings, ticket, and best food spots nearby.",
-            current_loc,
+            f"How do I go to Domina Shopping Mall from {current_place}? Give exact bus/trolleybus lines, timings, ticket, and best food spots nearby.",
+            current_coords,
+            "Domina Shopping, Riga",
+        )
+    if b2.button("🏬 To Origo Mall", key="card_origo", use_container_width=True):
+        queue_prompt(
+            f"How do I go to Origo Shopping Center from {current_place}? Give exact bus/tram/train lines, timings, ticket, and best food spots nearby.",
+            current_coords,
             "Origo Shopping Center, Riga",
         )
-    if b2.button("🏖️ To Jūrmala (Vivi Train)", key="card_jurmala", use_container_width=True):
+    if b3.button("🏖️ To Jūrmala (Vivi Train)", key="card_jurmala", use_container_width=True):
         queue_prompt(
-            f"Best route from my current location ({current_loc}) to Majori, Jūrmala by Vivi train, timings, and cafes nearby?",
-            current_loc,
+            f"Best route from {current_place} to Majori, Jūrmala by Vivi train, timings, and cafes nearby?",
+            current_coords,
             "Majori, Jūrmala",
         )
-    if b3.button("🎓 Student Pass (€12/mo)", key="card_student", use_container_width=True):
-        queue_prompt("How does the €12 student monthly pass work in Riga and what are popular student food spots near Central Station?")
     if b4.button("🏰 To Old Town (Vecrīga)", key="card_oldtown", use_container_width=True):
         queue_prompt(
-            f"How do I get from my current location ({current_loc}) to Old Town (Vecrīga), timings, and best food spots nearby?",
-            current_loc,
+            f"How do I get from {current_place} to Old Town (Vecrīga), timings, and best food spots nearby?",
+            current_coords,
             "Vecrīga, Riga",
         )
 
@@ -526,25 +558,26 @@ with tab_chat:
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
-    # Live Google Maps Route Card below the latest reply
+    # Live Google Maps Route Card below the latest reply (displays exact place name, never raw coordinates)
     if len(st.session_state.messages) > 1:
         map_o, map_d = st.session_state.map_route
-        with st.expander(f"🗺️ Live Google Maps Transit Directions: {map_o} → {map_d}", expanded=True):
+        display_o = current_place if map_o == current_coords else map_o
+        with st.expander(f"🗺️ Live Google Maps Transit Directions: {display_o} → {map_d}", expanded=True):
             render_google_map(map_o, map_d, height=380)
 
 # --- Pinned Bottom Chat Input ---
-user_input = st.chat_input("Ask anything (e.g., I want to go to Origo Mall from my location)...")
+user_input = st.chat_input("Ask anything (e.g., I want to go to Domina Mall from my location)...")
 active_prompt = st.session_state.pending_prompt or user_input
 
 if active_prompt:
     st.session_state.pending_prompt = None
     if user_input:
-        update_map_from_chat(user_input, current_loc)
+        update_map_from_chat(user_input, current_coords)
 
     mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
-    gps_note = f" [User's current starting coordinates: {current_loc} — route from here]"
+    location_context = f" [User's exact starting location name: {current_place}. Use this exact place name—never output raw numbers or coordinates.]"
 
-    final_prompt = active_prompt + mode_note + gps_note
+    final_prompt = active_prompt + mode_note + location_context
     st.session_state.messages.append({"role": "user", "content": active_prompt})
 
     if not api_key:
@@ -564,8 +597,9 @@ if active_prompt:
 
                     fallback_models = [
                         model_choice,
-                        "nvidia/nemotron-3.5-lightning:free",
-                        "qwen/qwen3.8-27b:free",
+                        "meta-llama/llama-3.3-70b-instruct:free",
+                        "google/gemma-3-27b-it:free",
+                        "mistralai/mistral-small-3.1-24b-instruct:free",
                         "openrouter/free",
                     ]
                     unique_models = list(dict.fromkeys(fallback_models))
@@ -583,12 +617,13 @@ if active_prompt:
                     )
                     reply = st.write_stream(stream)
                     if not reply or not str(reply).strip():
+                        dest_name = st.session_state.map_route[1]
                         reply = (
-                            f"* **🚏 Best Route & Lines:** Take the nearest Rīgas Satiksme bus/tram from `{current_loc}` to **{st.session_state.map_route[1]}**.\n"
-                            "* **⏱️ Timings & Frequency:** ~10–25 min depending on stop; runs every **10–15 min** (05:30–23:30).\n"
+                            f"* **🚏 Best Route & Lines:** Take the nearest Rīgas Satiksme bus or trolleybus from **{current_place}** toward **{dest_name}** (check exact line numbers in the Google Maps transit card below).\n"
+                            "* **⏱️ Timings & Frequency:** ~15–25 min depending on stop; runs every **10–15 min** (05:30–23:30).\n"
                             "* **🎫 Ticket & App:** **€1.50** (90-min ticket) or **€12/mo** Student Pass via **Mobilly** or **Rīgas Satiksme** app.\n"
-                            "* **🍽️ Best Food Spots Nearby:** *Lido Origo* (Latvian buffet), *Double Coffee*, and *Rīgas Centrāltirgus* food pavilions.\n"
-                            "* **📍 Top Places Nearby:** *Origo Shopping Center*, *Vērmanes Garden*, and *Old Town (Vecrīga)*."
+                            f"* **🍽️ Best Food Spots Nearby:** Cafes, bakeries, and restaurants inside and around **{dest_name}**.\n"
+                            f"* **📍 Top Places Nearby:** Shopping, parks, and local landmarks within walking distance of **{dest_name}**."
                         )
                     st.session_state.messages.append({"role": "assistant", "content": reply})
                     st.rerun()
