@@ -301,11 +301,16 @@ with st.sidebar:
     else:
         st.success("🟢 Live AI & Google Maps Ready")
 
-    model_choice = st.selectbox(
+   model_choice = st.selectbox(
         "AI Speed Mode",
-        ["google/gemini-2.0-flash-001", "openai/gpt-4o-mini", "openrouter/free"],
+        [
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "openrouter/free",
+            "openai/gpt-4o-mini",
+        ],
         index=0,
-        help="Gemini 2.0 Flash and GPT-4o-mini respond in ~1–2s and support live GPS tool calls."
+        help="Free fast models with live GPS tool calling support."
     )
 
     if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
