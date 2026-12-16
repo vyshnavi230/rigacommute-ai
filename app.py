@@ -218,7 +218,7 @@ def build_live_gps_context(user_text: str) -> str:
         summary.extend(route_hits)
     return "\n".join(summary)
 
-# --- Extract Destination & Origin From Free-Text Chat (Now Supports Single-Word Places Like "kipsala"!) ---
+# --- Extract Destination & Origin From Free-Text Chat ---
 def update_map_from_chat(prompt_text: str, current_coords: str):
     raw = prompt_text.strip()
     if not raw:
@@ -256,7 +256,6 @@ def update_map_from_chat(prompt_text: str, current_coords: str):
         if len(dest) >= 2:
             st.session_state.map_route = (current_coords, f"{dest}, Rīga")
     elif len(cleaned_prompt.split()) <= 5 and len(cleaned_prompt) >= 2:
-        # Handles direct place queries like "kipsala", "jugla", "akropole alfa", "agenskalns market"
         st.session_state.map_route = (current_coords, f"{cleaned_prompt}, Rīga")
 
 # --- Cached OpenRouter Client ---
@@ -271,7 +270,7 @@ if "user_gps" not in st.session_state:
     st.session_state.user_gps = ip_coords
     st.session_state.user_place_name = ip_place
 
-# --- Sidebar Settings ---
+# --- Sidebar Settings (Updated with Active OpenRouter Free Models) ---
 with st.sidebar:
     st.markdown("## ⚙️ Control Center")
 
@@ -309,11 +308,11 @@ with st.sidebar:
         st.success("🟢 Live AI & Telemetry Connected")
 
     model_choice = st.selectbox(
-        "🤖 AI Engine",
+        "🤖 AI Engine (Active Free Tier)",
         [
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "google/gemma-3-27b-it:free",
-            "mistralai/mistral-small-3.1-24b-instruct:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "google/gemma-4-31b-it:free",
             "openrouter/free",
         ],
         index=0,
@@ -535,7 +534,7 @@ Verified local fare & hub reference:
 CRITICAL RULES:
 - Respond strictly in **{reply_lang}**.
 - NEVER write raw GPS numbers or latitude/longitude coordinates in your response. Always refer to the user's starting location by its exact human-readable street/district name provided.
-- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the SPECIFIC destination the user asked about (even if they only typed a single place name like "kipsala").
+- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the SPECIFIC destination the user asked about.
 {accessibility_rule}
 {length_rule}
 - ALWAYS follow this exact 5-bullet structure:
@@ -605,11 +604,10 @@ current_place = st.session_state.user_place_name or "Centrs, Rīga"
 current_coords = st.session_state.user_gps or current_place
 
 if "messages" not in st.session_state:
-    start_intro = f"**{st.session_state.user_place_name}**" if st.session_state.user_place_name else "your location"
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": f"Sveiki! Your current starting location is {start_intro}. Type any place name (e.g., *\"kipsala\"*, *\"Domina Mall\"*, *\"Jūrmala\"*) or tap a **Vibe Card** below!"
+            "content": f"Sveiki! Your current starting location is **{current_place}**. Type any place name (e.g., *\"Ķīpsala\"*, *\"Lienes iela 25\"*, *\"Domina Mall\"*) or tap a **Vibe Card** below!"
         }
     ]
 if "pending_prompt" not in st.session_state:
@@ -865,7 +863,7 @@ with tab_chat:
             render_google_map(map_o, map_d, height=380)
 
 # --- Pinned Bottom Chat Input ---
-user_input = st.chat_input("Ask anything (e.g., kipsala, Domina Mall, or How do I go to Old Town?)...")
+user_input = st.chat_input("Ask anything (e.g., Ķīpsala, Lienes iela 25, or How do I go to Old Town?)...")
 active_prompt = st.session_state.pending_prompt or user_input
 
 if active_prompt:
@@ -899,15 +897,15 @@ if active_prompt:
 
                     client = get_openrouter_client(api_key)
 
+                    # Active OpenRouter free models (replaces retired llama-3.3-70b-instruct:free)
                     fallback_models = [
                         model_choice,
-                        "meta-llama/llama-3.3-70b-instruct:free",
-                        "google/gemma-3-27b-it:free",
-                        "mistralai/mistral-small-3.1-24b-instruct:free",
+                        "nvidia/nemotron-3.5-lightning:free",
+                        "google/gemma-4-26b-a4b-it:free",
+                        "openrouter/free",
                     ]
                     unique_models = list(dict.fromkeys(fallback_models))[:3]
 
-                    # Use non-streaming create() with automatic fallback so empty/reasoning chunks never break output
                     resp = client.chat.completions.create(
                         model=unique_models[0],
                         extra_body={"models": unique_models},
@@ -925,7 +923,7 @@ if active_prompt:
                             "* **⏱️ Timings & Frequency:** ~15–25 min depending on stop; runs every **10–15 min** (05:30–23:30).\n"
                             "* **🎫 Ticket & App:** **€1.50** (90-min ticket) or **€12/mo** Student Pass via **Mobilly** or **Rīgas Satiksme** app.\n"
                             f"* **🍽️ Best Food Spots Nearby:** Local cafes, bakeries, and restaurants right around **{dest_target}**.\n"
-                            f"* **📍 Top Places Nearby:** Landmarks, parks, and riverside/shopping spots within walking distance of **{dest_target}**."
+                            f"* **📍 Top Places Nearby:** Landmarks, parks, and shopping spots within walking distance of **{dest_target}**."
                         )
                     st.markdown(reply)
                     st.session_state.messages.append({"role": "assistant", "content": reply})
