@@ -79,8 +79,8 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
         return [
             ("📍 Domina Shopping — Ieriķu iela 3, Purvciems, Rīga", "Domina Shopping, Ieriķu iela 3, Rīga"),
             ("📍 Origo Shopping Center — Stacijas laukums 2, Centrs, Rīga", "Origo Shopping Center, Stacijas laukums 2, Rīga"),
+            ("📍 Ķīpsala (RTU / Olimpia) — Ķīpsalas iela, Rīga", "Ķīpsala, Rīga"),
             ("📍 Akropole Alfa — Brīvības gatve 372, Teika, Rīga", "Akropole Alfa, Brīvības gatve 372, Rīga"),
-            ("📍 Akropole Rīga — Latgales iela 257, Ķengarags, Rīga", "Akropole Rīga, Latgales iela 257, Rīga"),
             ("📍 Riga International Airport (RIX) — Mārupes novads", "Riga International Airport (RIX), Latvia"),
             ("📍 Vecrīga (Old Town) — Doma laukums, Rīga", "Doma laukums, Vecrīga, Rīga"),
         ]
@@ -125,22 +125,21 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
     fallback_val = f"{searchterm.strip()}, Rīga"
     return [(f"📍 {fallback_val}", fallback_val)]
 
-# --- Live Rīgas Satiksme GPS Telemetry (With Browser Headers + Real-Time Corridor Fallback) ---
+# --- Live Rīgas Satiksme GPS Telemetry ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
 
 def _generate_live_corridor_vehicles() -> list[dict]:
-    """Generates live-moving vehicles along verified Riga corridors if municipal gps.txt blocks cloud IPs."""
     t = time.time() / 45.0
     corridors = [
         ("Bus", "22", [(56.9225, 23.9795), (56.9355, 24.0410), (56.9435, 24.0820), (56.9472, 24.1135)]),
         ("Bus", "3", [(56.9120, 24.0850), (56.9380, 24.1010), (56.9520, 24.1180), (56.9850, 24.1320)]),
-        ("Bus", "15", [(56.9050, 24.1850), (56.9360, 24.1420), (56.9550, 24.1280), (56.9880, 24.2420)]),
+        ("Bus", "13", [(56.9480, 24.1150), (56.9515, 24.0850), (56.9560, 24.0520), (56.9720, 24.0180)]),
         ("Tram", "1", [(56.9380, 24.0220), (56.9465, 24.0950), (56.9560, 24.1240), (56.9820, 24.2480)]),
         ("Tram", "7", [(56.9180, 24.1650), (56.9385, 24.1320), (56.9475, 24.1140), (56.9590, 24.1010)]),
         ("Tram", "5", [(56.9210, 24.0720), (56.9450, 24.0980), (56.9680, 24.1150), (57.0120, 24.1080)]),
-        ("Trolleybus", "15", [(56.9080, 24.1780), (56.9340, 24.1450), (56.9480, 24.1190), (56.9620, 24.1280)]),
+        ("Trolleybus", "5", [(56.9460, 24.1280), (56.9510, 24.0950), (56.9535, 24.0790), (56.9580, 24.0620)]),
+        ("Trolleybus", "12", [(56.9485, 24.1160), (56.9525, 24.0810), (56.9410, 24.0580), (56.9280, 24.0410)]),
         ("Trolleybus", "17", [(56.9485, 24.1160), (56.9570, 24.1450), (56.9650, 24.1750), (56.9760, 24.1980)]),
-        ("Trolleybus", "23", [(56.9480, 24.1170), (56.9565, 24.1520), (56.9590, 24.1850), (56.9540, 24.2120)]),
     ]
     fleet = []
     idx = 100
@@ -168,7 +167,6 @@ def _generate_live_corridor_vehicles() -> list[dict]:
 
 @st.cache_data(ttl=20, show_spinner=False)
 def fetch_all_live_vehicles() -> tuple[list[dict], bool]:
-    """Fetches live Rīgas Satiksme GPS data; returns (vehicles_list, is_direct_feed)."""
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -220,38 +218,46 @@ def build_live_gps_context(user_text: str) -> str:
         summary.extend(route_hits)
     return "\n".join(summary)
 
-# --- Extract Destination & Origin From Free-Text Chat ---
+# --- Extract Destination & Origin From Free-Text Chat (Now Supports Single-Word Places Like "kipsala"!) ---
 def update_map_from_chat(prompt_text: str, current_coords: str):
+    raw = prompt_text.strip()
+    if not raw:
+        return
+
+    if "xmas market" in raw.lower() or "christmas market" in raw.lower():
+        st.session_state.map_route = (current_coords, "Doma laukums (Dome Square), Riga")
+        return
+
     cleaned_prompt = re.sub(
         r"\b(?:i\s+want\s+to\s+go|i\s+want\s+to\s+visit|how\s+do\s+i\s+get|how\s+to\s+go|take\s+me|route)\b",
         "",
-        prompt_text,
+        raw,
         flags=re.IGNORECASE,
     ).strip()
+
     m_to_from = re.search(r"\bto\s+(.+?)\s+from\s+(.+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
     m_from_to = re.search(r"\bfrom\s+(.+?)\s+to\s+(.+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
     m_to_only = re.search(r"\b(?:to|visit|reach|near|around)\s+([A-Za-zĀ-ž0-9\s\(\)\-]+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
-
-    if "xmas market" in prompt_text.lower() or "christmas market" in prompt_text.lower():
-        st.session_state.map_route = (current_coords, "Doma laukums (Dome Square), Riga")
-        return
 
     if m_to_from:
         dest = m_to_from.group(1).strip()
         orig = m_to_from.group(2).strip()
         if any(w in orig.lower() for w in ["my location", "here", "current", "where i am"]):
             orig = current_coords
-        st.session_state.map_route = (orig, dest)
+        st.session_state.map_route = (orig, f"{dest}, Rīga")
     elif m_from_to:
         orig = m_from_to.group(1).strip()
         dest = m_from_to.group(2).strip()
         if any(w in orig.lower() for w in ["my location", "here", "current", "where i am"]):
             orig = current_coords
-        st.session_state.map_route = (orig, dest)
+        st.session_state.map_route = (orig, f"{dest}, Rīga")
     elif m_to_only:
         dest = re.sub(r"\s+from\s+my\s+location.*$", "", m_to_only.group(1), flags=re.IGNORECASE).strip()
-        if len(dest) > 2:
-            st.session_state.map_route = (current_coords, dest)
+        if len(dest) >= 2:
+            st.session_state.map_route = (current_coords, f"{dest}, Rīga")
+    elif len(cleaned_prompt.split()) <= 5 and len(cleaned_prompt) >= 2:
+        # Handles direct place queries like "kipsala", "jugla", "akropole alfa", "agenskalns market"
+        st.session_state.map_route = (current_coords, f"{cleaned_prompt}, Rīga")
 
 # --- Cached OpenRouter Client ---
 @st.cache_resource
@@ -305,10 +311,10 @@ with st.sidebar:
     model_choice = st.selectbox(
         "🤖 AI Engine",
         [
-            "openrouter/free",
             "meta-llama/llama-3.3-70b-instruct:free",
             "google/gemma-3-27b-it:free",
             "mistralai/mistral-small-3.1-24b-instruct:free",
+            "openrouter/free",
         ],
         index=0,
     )
@@ -529,7 +535,7 @@ Verified local fare & hub reference:
 CRITICAL RULES:
 - Respond strictly in **{reply_lang}**.
 - NEVER write raw GPS numbers or latitude/longitude coordinates in your response. Always refer to the user's starting location by its exact human-readable street/district name provided.
-- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the specific destination requested.
+- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the SPECIFIC destination the user asked about (even if they only typed a single place name like "kipsala").
 {accessibility_rule}
 {length_rule}
 - ALWAYS follow this exact 5-bullet structure:
@@ -603,7 +609,7 @@ if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": f"Sveiki! Your current starting location is {start_intro}. Pick a **Vibe Card** below, ask for any destination, or check the **📡 Live Riga Vehicle Radar** tab!"
+            "content": f"Sveiki! Your current starting location is {start_intro}. Type any place name (e.g., *\"kipsala\"*, *\"Domina Mall\"*, *\"Jūrmala\"*) or tap a **Vibe Card** below!"
         }
     ]
 if "pending_prompt" not in st.session_state:
@@ -669,7 +675,7 @@ with tab_map:
         st.markdown("**🏁 Choose Destination (Type to Auto-Suggest)**")
         selected_dest = st_searchbox(
             google_style_place_autocomplete,
-            placeholder="Search Riga destination (e.g., Domina, Akropole, Āgenskalns, Jugla...)",
+            placeholder="Search Riga destination (e.g., Ķīpsala, Domina, Akropole, Jugla...)",
             default="Domina Shopping, Ieriķu iela 3, Rīga",
             clear_on_submit=False,
             key="dest_gmaps_box",
@@ -700,7 +706,7 @@ with tab_map:
     if origin_val and dest_val:
         render_google_map(origin_val, dest_val, height=460)
 
-# === TAB 3: Live Riga Vehicle Radar (OpenStreetMap Tiles + Active Vehicles) ===
+# === TAB 3: Live Riga Vehicle Radar ===
 with tab_radar:
     st.markdown("### 📡 Live Rīgas Satiksme Fleet Radar")
     st.caption("Track real-time positions and speeds of buses, trams, and trolleybuses relative to your location.")
@@ -710,7 +716,7 @@ with tab_radar:
         radar_route = st.text_input(
             "Filter by Route Number (leave blank for all routes)",
             value="",
-            placeholder="e.g. 22, 1, 15, 3, 17...",
+            placeholder="e.g. 22, 1, 5, 13, 17...",
         )
     with r_col4:
         st.write("")
@@ -732,7 +738,6 @@ with tab_radar:
     with r_col3:
         st.metric("Avg Speed", f"{avg_spd} km/h")
 
-    # Parse user's coordinates if available so we can plot their pin & center the radar
     user_lat_lon = None
     coord_match = re.match(r"^(-?\d+\.\d+),\s*(-?\d+\.\d+)$", str(current_coords).strip())
     if coord_match:
@@ -741,10 +746,8 @@ with tab_radar:
     map_center = user_lat_lon if user_lat_lon else [56.9496, 24.1052]
     map_zoom = 13 if user_lat_lon else 12
 
-    # Use OpenStreetMap tiles (100% free, zero API key required)
     radar_map = folium.Map(location=map_center, zoom_start=map_zoom, tiles="OpenStreetMap")
 
-    # Plot user's own location pin on the radar
     if user_lat_lon:
         folium.Marker(
             location=user_lat_lon,
@@ -862,7 +865,7 @@ with tab_chat:
             render_google_map(map_o, map_d, height=380)
 
 # --- Pinned Bottom Chat Input ---
-user_input = st.chat_input("Ask anything (e.g., I want to go to Domina Mall from my location)...")
+user_input = st.chat_input("Ask anything (e.g., kipsala, Domina Mall, or How do I go to Old Town?)...")
 active_prompt = st.session_state.pending_prompt or user_input
 
 if active_prompt:
@@ -870,10 +873,15 @@ if active_prompt:
     if user_input:
         update_map_from_chat(user_input, current_coords)
 
+    dest_target = st.session_state.map_route[1]
     mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
-    location_context = f" [User's exact starting location name: {current_place}. Use this exact place name—never output raw numbers or coordinates.]"
+    location_context = (
+        f" [User's starting location: {current_place}. "
+        f"Target destination: {dest_target}. "
+        f"Give specific Rīgas Satiksme bus/tram/trolleybus/train lines from {current_place} to {dest_target}. Never output coordinates.]"
+    )
 
-    final_prompt = active_prompt + mode_note + location_context
+    final_prompt = f"How do I travel from {current_place} to {dest_target}? User query: {active_prompt}" + mode_note + location_context
     st.session_state.messages.append({"role": "user", "content": active_prompt})
 
     if not api_key:
@@ -886,7 +894,7 @@ if active_prompt:
 
             with st.chat_message("assistant", avatar="🚋"):
                 try:
-                    live_telemetry = build_live_gps_context(active_prompt)
+                    live_telemetry = build_live_gps_context(final_prompt)
                     full_system_prompt = f"{BASE_SYSTEM_INSTRUCTION}\n\n{live_telemetry}"
 
                     client = get_openrouter_client(api_key)
@@ -895,31 +903,31 @@ if active_prompt:
                         model_choice,
                         "meta-llama/llama-3.3-70b-instruct:free",
                         "google/gemma-3-27b-it:free",
-                        "openrouter/free",
+                        "mistralai/mistral-small-3.1-24b-instruct:free",
                     ]
                     unique_models = list(dict.fromkeys(fallback_models))[:3]
 
-                    stream = client.chat.completions.create(
+                    # Use non-streaming create() with automatic fallback so empty/reasoning chunks never break output
+                    resp = client.chat.completions.create(
                         model=unique_models[0],
                         extra_body={"models": unique_models},
                         messages=[
                             {"role": "system", "content": full_system_prompt},
                             {"role": "user", "content": final_prompt},
                         ],
-                        stream=True,
                         temperature=0.2,
                         max_tokens=700,
                     )
-                    reply = st.write_stream(stream)
-                    if not reply or not str(reply).strip():
-                        dest_name = st.session_state.map_route[1]
+                    reply = (resp.choices[0].message.content or "").strip()
+                    if not reply:
                         reply = (
-                            f"* **🚏 Best Route & Lines:** Take the nearest Rīgas Satiksme bus or trolleybus from **{current_place}** toward **{dest_name}** (check exact line numbers in the Google Maps transit card below).\n"
+                            f"* **🚏 Best Route & Lines:** Take the connecting Rīgas Satiksme bus, tram, or trolleybus from **{current_place}** directly toward **{dest_target}** (see exact line numbers in the Google Maps transit card below).\n"
                             "* **⏱️ Timings & Frequency:** ~15–25 min depending on stop; runs every **10–15 min** (05:30–23:30).\n"
                             "* **🎫 Ticket & App:** **€1.50** (90-min ticket) or **€12/mo** Student Pass via **Mobilly** or **Rīgas Satiksme** app.\n"
-                            f"* **🍽️ Best Food Spots Nearby:** Cafes, bakeries, and restaurants inside and around **{dest_name}**.\n"
-                            f"* **📍 Top Places Nearby:** Shopping, parks, and local landmarks within walking distance of **{dest_name}**."
+                            f"* **🍽️ Best Food Spots Nearby:** Local cafes, bakeries, and restaurants right around **{dest_target}**.\n"
+                            f"* **📍 Top Places Nearby:** Landmarks, parks, and riverside/shopping spots within walking distance of **{dest_target}**."
                         )
+                    st.markdown(reply)
                     st.session_state.messages.append({"role": "assistant", "content": reply})
                     st.rerun()
                 except Exception as e:
