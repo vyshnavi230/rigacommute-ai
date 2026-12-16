@@ -105,10 +105,19 @@ def build_live_gps_context(user_text: str) -> str:
 # --- Extract Destination & Origin From Free-Text Chat ---
 def update_map_from_chat(prompt_text: str, current_coords: str):
     """Updates st.session_state.map_route dynamically whenever the user types a destination in chat."""
-    cleaned_prompt = re.sub(r"\b(?:i\s+want\s+to\s+go|how\s+do\s+i\s+get|how\s+to\s+go|take\s+me|route)\b", "", prompt_text, flags=re.IGNORECASE).strip()
+    cleaned_prompt = re.sub(
+        r"\b(?:i\s+want\s+to\s+go|i\s+want\s+to\s+visit|how\s+do\s+i\s+get|how\s+to\s+go|take\s+me|route)\b",
+        "",
+        prompt_text,
+        flags=re.IGNORECASE,
+    ).strip()
     m_to_from = re.search(r"\bto\s+(.+?)\s+from\s+(.+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
     m_from_to = re.search(r"\bfrom\s+(.+?)\s+to\s+(.+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
     m_to_only = re.search(r"\b(?:to|visit|reach|near|around)\s+([A-Za-zĀ-ž0-9\s\(\)\-]+?)(?:[?.!]|$)", cleaned_prompt, re.IGNORECASE)
+
+    if "xmas market" in prompt_text.lower() or "christmas market" in prompt_text.lower():
+        st.session_state.map_route = (current_coords, "Doma laukums (Dome Square), Riga")
+        return
 
     if m_to_from:
         dest = m_to_from.group(1).strip()
@@ -248,7 +257,7 @@ def render_google_map(origin_name: str, dest_name: str, height: int = 420):
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
-# --- System Prompt (Strictly Uses Place Names, Never Coordinates!) ---
+# --- System Prompt ---
 BASE_SYSTEM_INSTRUCTION = f"""
 You are RigaCommute AI, a smart urban mobility and city guide assistant for Riga and Latvia.
 Verified local fare & hub reference:
@@ -256,7 +265,7 @@ Verified local fare & hub reference:
 
 CRITICAL RULES:
 - NEVER write raw GPS numbers or latitude/longitude coordinates in your response. Always refer to the user's starting location by its exact human-readable street/district name provided.
-- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the specific destination requested (for example: for Domina Shopping / Domina Mall, recommend Trolleybus 17, 18, 23 or Bus 5, 15, 49 depending on direction; for Origo Mall, recommend Bus 22, Tram 1/7, or Central Station).
+- Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the specific destination requested (e.g., for Domina Shopping: Trolleybus 17, 18, 23 or Bus 5, 15, 49; for Riga Christmas Market: Doma laukums / Dome Square in Vecrīga via Tram 1/5/7/11 or walking from Central Station; for Origo Mall: Stacijas laukums 2 via Bus 22, Tram 1/7, or Central Station).
 - Keep your answer concise, direct, and practical (around 100–140 words total).
 - ALWAYS follow this exact 5-bullet format:
 
@@ -306,7 +315,7 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Top Live Location Bar (Displays Human-Readable Place Name Only) ---
+# --- Top Live Location Bar ---
 gps_col1, gps_col2 = st.columns([0.6, 3.4])
 with gps_col1:
     loc_data = streamlit_geolocation()
@@ -558,7 +567,7 @@ with tab_chat:
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
-    # Live Google Maps Route Card below the latest reply (displays exact place name, never raw coordinates)
+    # Live Google Maps Route Card below the latest reply
     if len(st.session_state.messages) > 1:
         map_o, map_d = st.session_state.map_route
         display_o = current_place if map_o == current_coords else map_o
@@ -599,10 +608,9 @@ if active_prompt:
                         model_choice,
                         "meta-llama/llama-3.3-70b-instruct:free",
                         "google/gemma-3-27b-it:free",
-                        "mistralai/mistral-small-3.1-24b-instruct:free",
                         "openrouter/free",
                     ]
-                    unique_models = list(dict.fromkeys(fallback_models))
+                    unique_models = list(dict.fromkeys(fallback_models))[:3]
 
                     stream = client.chat.completions.create(
                         model=unique_models[0],
