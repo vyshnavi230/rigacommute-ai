@@ -1,5 +1,8 @@
+import json
 import os
+import time
 import urllib.parse
+import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from openai import OpenAI
@@ -12,6 +15,67 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+# --- Live Rīgas Satiksme Telemetry (Cached 20s for real-time speed) ---
+GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
+
+@st.cache_data(ttl=20, show_spinner=False)
+def get_live_route_status(route_number: str) -> dict:
+    """Fetches real-time active vehicles from Rīgas Satiksme live GPS feed."""
+    try:
+        resp = requests.get(GPS_URL, timeout=4)
+        resp.raise_for_status()
+        clean_route = "".join(ch for ch in str(route_number) if ch.isdigit())
+        matches = []
+        for line in resp.text.strip().splitlines():
+            parts = line.split(",")
+            if len(parts) >= 7:
+                t_type, r_num, lon, lat, speed, _, vid = parts[:7]
+                if clean_route and r_num.strip() == clean_route:
+                    matches.append({
+                        "type": {"1": "Trolleybus", "2": "Bus", "3": "Tram"}.get(t_type, "Transit"),
+                        "route": r_num.strip(),
+                        "speed_kmh": speed,
+                        "vehicle_id": vid,
+                    })
+        return {
+            "status": "live",
+            "checked_at_unix": int(time.time()),
+            "route_queried": route_number,
+            "active_vehicles_running_now": len(matches),
+            "sample_vehicles": matches[:5],
+        }
+    except Exception as e:
+        return {"status": "unavailable", "reason": str(e)}
+
+# --- Cached OpenRouter Client ---
+@st.cache_resource
+def get_openrouter_client(key: str):
+    return OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=key,
+    )
+
+# --- Live Tool Definition for OpenRouter ---
+LIVE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_live_route_status",
+            "description": "Check how many live buses, trams, or trolleybuses are currently running on a Riga route right now.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "route_number": {
+                        "type": "string",
+                        "description": "Route number only, e.g. '22', '1', '3', '15'",
+                    }
+                },
+                "required": ["route_number"],
+            },
+        },
+    }
+]
 
 # --- Custom CSS ---
 st.markdown("""
@@ -124,12 +188,12 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- Real Google Maps Embed Helper (Zero API Key Needed) ---
+# --- Isolated Google Maps Embed Helper (Prevents Full-Page Reload Lag) ---
+@st.fragment
 def render_google_map(origin_name: str, dest_name: str, height: int = 450):
     """Embeds an authentic Google Maps transit route directly inside Streamlit."""
     saddr = urllib.parse.quote(f"{origin_name}, Latvia")
     daddr = urllib.parse.quote(f"{dest_name}, Latvia")
-    # dirflg=r selects Public Transit mode in Google Maps
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
@@ -138,14 +202,18 @@ SYSTEM_INSTRUCTION = f"""
 You are RigaCommute AI, an authoritative, concise, and locally knowledgeable urban mobility assistant for Riga and Latvia.
 Provide direct, practical advice without conversational filler.
 
-Use the following verified local transit knowledge:
+Use the following verified local fare & hub reference:
 {RIGA_TRANSIT_KNOWLEDGE}
+
+LIVE DATA RULE:
+- Whenever a user asks about a specific Rīgas Satiksme bus, tram, or trolleybus route (e.g., Bus 22, Tram 1, Bus 3), ALWAYS call `get_live_route_status` first to report how many live vehicles are currently running on GPS right now.
+- Never invent live departure times or delays if the live feed returns 0 vehicles or unavailable.
 
 STRICT OUTPUT FORMAT:
 Every route or transit recommendation MUST follow this exact 4-part structure using Markdown:
 
 ### 1. 🚏 Recommended Route
-- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train) and transfer hubs.
+- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train), transfer hubs, and live active vehicle count if checked.
 
 ### 2. ⏱️ Duration & Frequency
 - Provide estimated travel time and typical departure intervals.
@@ -196,13 +264,13 @@ with st.sidebar:
 
     if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
         queue_prompt(
-            "How do I get between Riga Airport (RIX) and Riga Central Station? Give exact bus lines, times, and ticket rules.",
+            "How do I get between Riga Airport (RIX) and Riga Central Station? Check live Bus 22 status and give ticket rules.",
             "Riga Airport (RIX)",
             "Rīgas Pasažieru stacija",
         )
     if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
         queue_prompt(
-            "Best transit or walking routes from Central Station to Old Town (Vecrīga)?",
+            "Best transit or walking routes from Central Station to Old Town (Vecrīga)? Check live Tram 1 or Bus 3 status.",
             "Rīgas Pasažieru stacija",
             "Vecrīga, Riga",
         )
@@ -233,6 +301,13 @@ with st.sidebar:
     else:
         st.success("🟢 Live AI & Google Maps Ready")
 
+    model_choice = st.selectbox(
+        "AI Speed Mode",
+        ["google/gemini-2.0-flash-001", "openai/gpt-4o-mini", "openrouter/free"],
+        index=0,
+        help="Gemini 2.0 Flash and GPT-4o-mini respond in ~1–2s and support live GPS tool calls."
+    )
+
     if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
         st.session_state.messages = [
             {"role": "assistant", "content": "Sveiki! Tap any colorful route card or ask me anything about Riga buses, trams, and Vivi trains."}
@@ -249,7 +324,7 @@ with m2:
 with m3:
     st.markdown('<div class="metric-box"><div class="metric-price">€5.00</div><div class="metric-title">🎫 24-Hour Unlimited Pass</div></div>', unsafe_allow_html=True)
 with m4:
-    st.markdown('<div class="metric-box"><div class="metric-price">Google Maps</div><div class="metric-title">🗺️ Live Transit View</div></div>', unsafe_allow_html=True)
+    st.markdown('<div class="metric-box"><div class="metric-price">Live GPS</div><div class="metric-title">🗺️ Rīgas Satiksme + Maps</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
@@ -364,7 +439,7 @@ with tab_chat:
 
     if b1.button("✈️ Airport → Center (Bus 22)", key="card_rix", use_container_width=True):
         queue_prompt(
-            "How do I get from Riga Airport (RIX) to the city center?",
+            "How do I get from Riga Airport (RIX) to the city center? Check live Bus 22 GPS vehicles right now.",
             "Riga Airport (RIX)",
             "Rīgas Pasažieru stacija",
         )
@@ -394,7 +469,7 @@ with tab_chat:
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
-    user_input = st.chat_input("Ask anything (e.g., How do I get from Latgale Suburb to Old Town?)...")
+    user_input = st.chat_input("Ask anything (e.g., How many Bus 22 vehicles are running right now?)...")
     active_prompt = st.session_state.pending_prompt or user_input
 
     if active_prompt:
@@ -410,27 +485,48 @@ with tab_chat:
             st.error("Please add your OpenRouter API key in Streamlit Secrets.")
         else:
             with st.chat_message("assistant", avatar="🚋"):
-                with st.spinner("Finding the best Riga route..."):
-                    try:
-                        client = OpenAI(
-                            base_url="https://openrouter.ai/api/v1",
-                            api_key=api_key,
-                        )
-                        response = client.chat.completions.create(
-                            model="openrouter/free",
-                            messages=[
-                                {"role": "system", "content": SYSTEM_INSTRUCTION},
-                                {"role": "user", "content": final_prompt},
-                            ],
-                            temperature=0.2,
-                        )
-                        reply = response.choices[0].message.content
-                        st.markdown(reply)
-                        st.session_state.messages.append({"role": "assistant", "content": reply})
+                try:
+                    client = get_openrouter_client(api_key)
+                    api_messages = [
+                        {"role": "system", "content": SYSTEM_INSTRUCTION},
+                        {"role": "user", "content": final_prompt},
+                    ]
 
-                        # Embed real Google Maps route right below the AI reply
-                        map_o, map_d = st.session_state.map_route
-                        with st.expander(f"🗺️ View Live Google Maps Route: {map_o} → {map_d}", expanded=True):
-                            render_google_map(map_o, map_d, height=360)
-                    except Exception as e:
-                        st.error(f"Error generating response: {e}")
+                    # Step 1: Check if live Rīgas Satiksme GPS data is needed
+                    if model_choice != "openrouter/free":
+                        first_resp = client.chat.completions.create(
+                            model=model_choice,
+                            messages=api_messages,
+                            tools=LIVE_TOOLS,
+                            tool_choice="auto",
+                            temperature=0.1,
+                        )
+                        assistant_msg = first_resp.choices[0].message
+
+                        if assistant_msg.tool_calls:
+                            api_messages.append(assistant_msg)
+                            for tc in assistant_msg.tool_calls:
+                                args = json.loads(tc.function.arguments)
+                                live_info = get_live_route_status(args.get("route_number", ""))
+                                api_messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": tc.id,
+                                    "content": json.dumps(live_info),
+                                })
+
+                    # Step 2: Stream final 4-part response immediately
+                    stream = client.chat.completions.create(
+                        model=model_choice,
+                        messages=api_messages,
+                        stream=True,
+                        temperature=0.2,
+                    )
+                    reply = st.write_stream(stream)
+                    st.session_state.messages.append({"role": "assistant", "content": reply})
+
+                    # Embed real Google Maps route right below the AI reply
+                    map_o, map_d = st.session_state.map_route
+                    with st.expander(f"🗺️ View Live Google Maps Route: {map_o} → {map_d}", expanded=True):
+                        render_google_map(map_o, map_d, height=360)
+                except Exception as e:
+                    st.error(f"Error generating response: {e}")
