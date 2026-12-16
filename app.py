@@ -198,28 +198,19 @@ def render_google_map(origin_name: str, dest_name: str, height: int = 450):
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
-# --- Base System Prompt ---
+# --- Concise System Prompt (Short, Crisp 4-Bullet Replies) ---
 BASE_SYSTEM_INSTRUCTION = f"""
-You are RigaCommute AI, an authoritative, concise, and locally knowledgeable urban mobility assistant for Riga and Latvia.
-Provide direct, practical advice without conversational filler.
-
+You are RigaCommute AI, a fast transit assistant for Riga and Latvia.
 Verified local fare & hub reference:
 {RIGA_TRANSIT_KNOWLEDGE}
 
-STRICT OUTPUT FORMAT:
-Every route or transit recommendation MUST follow this exact 4-part structure using Markdown:
-
-### 1. 🚏 Recommended Route
-- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train), transfer hubs, and the exact live GPS active vehicle count provided in the LIVE TELEMETRY block. If the user provided GPS coordinates, identify the nearest major Riga stop/area and recommend the best line from there.
-
-### 2. ⏱️ Duration & Frequency
-- Provide estimated travel time and typical departure intervals.
-
-### 3. 🎫 Ticketing & Payment
-- State exact ticket price, pass options (mentioning the €12 student pass or €1.50 90-min ticket when relevant), and which app to use (Mobilly, Rīgas Satiksme, or Vivi).
-
-### 4. 💡 Local Pro-Tip
-- Give one high-value local tip (e.g., re-validating on transfers, train zone boundaries, or avoiding conductor surcharges).
+STRICT BREVITY RULES:
+- Keep EVERY answer under 80 words total. No intros, no filler, no closing remarks.
+- Format as 4 short, single-line bullets:
+  * **🚏 Route:** Exact line(s), transfer stop, and live GPS vehicle count from LIVE TELEMETRY (if GPS coordinates are given, name the nearest Riga stop/area first).
+  * **⏱️ Time:** Travel duration & frequency.
+  * **🎫 Ticket:** Exact price & app (Mobilly, Rīgas Satiksme, or Vivi).
+  * **💡 Tip:** One 10-word max local tip.
 """
 
 # --- Session State ---
@@ -235,7 +226,7 @@ if "pending_prompt" not in st.session_state:
 if "map_route" not in st.session_state:
     st.session_state.map_route = ("Riga Airport (RIX)", "Rīgas Pasažieru stacija (Central Station)")
 if "user_gps" not in st.session_state:
-    st.session_state.user_gps = None  # Stores "lat,lon" string once detected
+    st.session_state.user_gps = None
 
 def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
     st.session_state.pending_prompt = prompt_text
@@ -405,12 +396,11 @@ with tab_map:
     if c_btn1.button("🚀 Get AI Route + Update Map", key="map_go_btn", type="primary", use_container_width=True):
         if origin_val and dest_val and origin_val != dest_val:
             queue_prompt(
-                f"Plan the best transit route from my current location ({origin_val}) to {dest_val} in Riga/Latvia. "
-                "Follow the strict 4-part schema with exact bus/tram/train lines, duration, fare, and app to use.",
+                f"Best transit route from {origin_val} to {dest_val} in Riga/Latvia?",
                 origin_val,
                 dest_val,
             )
-            st.success("✅ Route queued! Switch to **💬 Interactive Transit Chat** for the 4-part breakdown, or view the live Google Map below.")
+            st.success("✅ Route queued! Switch to **💬 Interactive Transit Chat** for the concise breakdown, or view the live Google Map below.")
         else:
             st.warning("Please choose a destination different from your starting location.")
 
@@ -542,6 +532,7 @@ with tab_chat:
                         ],
                         stream=True,
                         temperature=0.2,
+                        max_tokens=220,
                     )
                     reply = st.write_stream(stream)
                     st.session_state.messages.append({"role": "assistant", "content": reply})
