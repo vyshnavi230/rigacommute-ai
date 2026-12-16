@@ -18,7 +18,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Google Maps-Style Instant Autocomplete (Photon API biased to Riga, Latvia — Zero API Key) ---
+# --- Google Maps-Style Instant Autocomplete (Cached per query to prevent keystroke lag) ---
+@st.cache_data(ttl=600, show_spinner=False)
 def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
     """
     Returns instant Google Maps-style place suggestions as the user types:
@@ -35,7 +36,6 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
         ]
 
     try:
-        # Photon API is built for fast search-as-you-type autocomplete, biased to Riga coordinates
         url = "https://photon.komoot.io/api/"
         params = {
             "q": searchterm.strip(),
@@ -51,7 +51,6 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
             seen = set()
             for feat in features:
                 props = feat.get("properties", {})
-                # Keep results inside Latvia
                 if props.get("countrycode", "").upper() not in ("LV", ""):
                     continue
                 name = props.get("name") or props.get("street") or ""
@@ -105,49 +104,7 @@ def reverse_geocode_coords(lat: float, lon: float) -> str:
             return f"{district}, {city}"
     except Exception:
         pass
-    return "Your Current Location (Rīga)"
-
-# --- Client-Side Auto Location Detector ---
-def inject_browser_location_detector():
-    """Runs in the user's browser to auto-detect IP/GPS location and pass lat/lon via URL query params."""
-    if "lat" in st.query_params and "lon" in st.query_params:
-        return
-    components.html(
-        """
-        <script>
-        (function() {
-            const url = new URL(window.parent.location.href);
-            if (url.searchParams.has('lat') && url.searchParams.has('lon')) return;
-
-            function setCoords(lat, lon) {
-                url.searchParams.set('lat', lat.toFixed(5));
-                url.searchParams.set('lon', lon.toFixed(5));
-                window.parent.history.replaceState({}, '', url);
-                window.parent.location.reload();
-            }
-
-            if (navigator.permissions && navigator.geolocation) {
-                navigator.permissions.query({ name: 'geolocation' }).then(function(result) {
-                    if (result.state === 'granted') {
-                        navigator.geolocation.getCurrentPosition(function(pos) {
-                            setCoords(pos.coords.latitude, pos.coords.longitude);
-                        });
-                    } else {
-                        fetch('https://ipapi.co/json/')
-                            .then(r => r.json())
-                            .then(d => {
-                                if (d && d.latitude && d.longitude) {
-                                    setCoords(parseFloat(d.latitude), parseFloat(d.longitude));
-                                }
-                            }).catch(() => {});
-                    }
-                });
-            }
-        })();
-        </script>
-        """,
-        height=0,
-    )
+    return "Centrs, Rīga"
 
 # --- Live Rīgas Satiksme Telemetry (Cached 20s for real-time speed) ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
@@ -237,7 +194,7 @@ def get_openrouter_client(key: str):
         api_key=key,
     )
 
-# --- Custom CSS ---
+# --- Custom CSS (Includes dark iframe background so map transitions never flash white) ---
 st.markdown("""
 <style>
     .stApp {
@@ -330,6 +287,7 @@ st.markdown("""
     iframe {
         border-radius: 16px;
         border: 2px solid rgba(56, 189, 248, 0.35);
+        background-color: #0f172a !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -343,8 +301,7 @@ def format_gmaps_param(location_str: str) -> str:
         return urllib.parse.quote(f"{clean}, Riga, Latvia")
     return urllib.parse.quote(clean)
 
-@st.fragment
-def render_google_map(origin_name: str, dest_name: str, height: int = 420):
+def render_google_map(origin_name: str, dest_name: str, height: int = 440):
     saddr = format_gmaps_param(origin_name)
     daddr = format_gmaps_param(dest_name)
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
@@ -369,19 +326,11 @@ CRITICAL RULES:
 * **📍 Top Places Nearby:** 2 notable landmarks, shops, or parks within walking distance of the requested destination.
 """
 
-# --- Run Client-Side Browser Location Detection ---
-inject_browser_location_detector()
-
-qp_lat = st.query_params.get("lat")
-qp_lon = st.query_params.get("lon")
-
+# --- Session State Initialization ---
 if "user_gps" not in st.session_state:
-    if qp_lat and qp_lon:
-        st.session_state.user_gps = f"{qp_lat},{qp_lon}"
-        st.session_state.user_place_name = reverse_geocode_coords(float(qp_lat), float(qp_lon))
-    else:
-        st.session_state.user_gps = ""
-        st.session_state.user_place_name = ""
+    st.session_state.user_gps = ""
+if "user_place_name" not in st.session_state:
+    st.session_state.user_place_name = ""
 
 # --- Hero Header ---
 st.markdown("""
@@ -397,7 +346,7 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Live Location Bar ---
+# --- Live Location Bar (Clean, zero-reload GPS + Street Input) ---
 gps_col1, gps_col2, gps_col3 = st.columns([0.55, 2.15, 1.3])
 with gps_col1:
     loc_data = streamlit_geolocation()
@@ -422,7 +371,7 @@ with gps_col3:
     manual_origin = st.text_input(
         "Starting Street / Stop",
         value=st.session_state.user_place_name,
-        placeholder="e.g. Lienes iela, Purvciems...",
+        placeholder="e.g. Lienes iela, Avoti, Rīga...",
         label_visibility="collapsed",
     )
     if manual_origin and manual_origin != st.session_state.user_place_name:
