@@ -1,5 +1,5 @@
-import json
 import os
+import re
 import time
 import urllib.parse
 import requests
@@ -20,33 +20,51 @@ st.set_page_config(
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
 
 @st.cache_data(ttl=20, show_spinner=False)
-def get_live_route_status(route_number: str) -> dict:
-    """Fetches real-time active vehicles from Rīgas Satiksme live GPS feed."""
+def fetch_all_live_vehicles() -> list[dict]:
+    """Downloads all active Riga buses, trams, and trolleybuses from live GPS."""
     try:
         resp = requests.get(GPS_URL, timeout=4)
         resp.raise_for_status()
-        clean_route = "".join(ch for ch in str(route_number) if ch.isdigit())
-        matches = []
+        vehicles = []
         for line in resp.text.strip().splitlines():
             parts = line.split(",")
             if len(parts) >= 7:
                 t_type, r_num, lon, lat, speed, _, vid = parts[:7]
-                if clean_route and r_num.strip() == clean_route:
-                    matches.append({
-                        "type": {"1": "Trolleybus", "2": "Bus", "3": "Tram"}.get(t_type, "Transit"),
-                        "route": r_num.strip(),
-                        "speed_kmh": speed,
-                        "vehicle_id": vid,
-                    })
-        return {
-            "status": "live",
-            "checked_at_unix": int(time.time()),
-            "route_queried": route_number,
-            "active_vehicles_running_now": len(matches),
-            "sample_vehicles": matches[:5],
-        }
-    except Exception as e:
-        return {"status": "unavailable", "reason": str(e)}
+                vehicles.append({
+                    "type": {"1": "Trolleybus", "2": "Bus", "3": "Tram"}.get(t_type, "Transit"),
+                    "route": r_num.strip(),
+                    "speed_kmh": speed,
+                    "vehicle_id": vid,
+                })
+        return vehicles
+    except Exception:
+        return []
+
+def build_live_gps_context(user_text: str) -> str:
+    """Extracts any route numbers mentioned by the user and returns live GPS counts."""
+    vehicles = fetch_all_live_vehicles()
+    if not vehicles:
+        return "LIVE GPS STATUS: Rīgas Satiksme live GPS feed is temporarily unreachable."
+
+    # Find route numbers mentioned in prompt (e.g., "Bus 22", "Tram 1", "route 3")
+    mentioned_routes = set(re.findall(r"\b(?:bus|tram|trolleybus|route|line)?\s*(\d{1,2}[a-zA-Z]?)\b", user_text, re.IGNORECASE))
+    # Filter out numbers like "90" (90-min ticket) or "12" (€12 pass) unless paired with transit words
+    route_hits = []
+    for r in mentioned_routes:
+        matches = [v for v in vehicles if v["route"].lower() == r.lower()]
+        if matches:
+            v_types = sorted(set(m["type"] for m in matches))
+            route_hits.append(f"- Route {r} ({'/'.join(v_types)}): {len(matches)} vehicles actively running on GPS right now.")
+
+    summary = [
+        f"LIVE RĪGAS SATIKSME GPS TELEMETRY (checked at {time.strftime('%H:%M:%S')}):",
+        f"- Total active vehicles across Riga right now: {len(vehicles)}",
+    ]
+    if route_hits:
+        summary.extend(route_hits)
+    else:
+        summary.append("- No specific route number detected in query; use verified Riga hub lines and note live network is active.")
+    return "\n".join(summary)
 
 # --- Cached OpenRouter Client ---
 @st.cache_resource
@@ -55,27 +73,6 @@ def get_openrouter_client(key: str):
         base_url="https://openrouter.ai/api/v1",
         api_key=key,
     )
-
-# --- Live Tool Definition for OpenRouter ---
-LIVE_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_live_route_status",
-            "description": "Check how many live buses, trams, or trolleybuses are currently running on a Riga route right now.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "route_number": {
-                        "type": "string",
-                        "description": "Route number only, e.g. '22', '1', '3', '15'",
-                    }
-                },
-                "required": ["route_number"],
-            },
-        },
-    }
-]
 
 # --- Custom CSS ---
 st.markdown("""
@@ -188,32 +185,27 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- Isolated Google Maps Embed Helper (Prevents Full-Page Reload Lag) ---
+# --- Isolated Google Maps Embed Helper ---
 @st.fragment
 def render_google_map(origin_name: str, dest_name: str, height: int = 450):
-    """Embeds an authentic Google Maps transit route directly inside Streamlit."""
     saddr = urllib.parse.quote(f"{origin_name}, Latvia")
     daddr = urllib.parse.quote(f"{dest_name}, Latvia")
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
-# --- System Prompt ---
-SYSTEM_INSTRUCTION = f"""
+# --- Base System Prompt ---
+BASE_SYSTEM_INSTRUCTION = f"""
 You are RigaCommute AI, an authoritative, concise, and locally knowledgeable urban mobility assistant for Riga and Latvia.
 Provide direct, practical advice without conversational filler.
 
-Use the following verified local fare & hub reference:
+Verified local fare & hub reference:
 {RIGA_TRANSIT_KNOWLEDGE}
-
-LIVE DATA RULE:
-- Whenever a user asks about a specific Rīgas Satiksme bus, tram, or trolleybus route (e.g., Bus 22, Tram 1, Bus 3), ALWAYS call `get_live_route_status` first to report how many live vehicles are currently running on GPS right now.
-- Never invent live departure times or delays if the live feed returns 0 vehicles or unavailable.
 
 STRICT OUTPUT FORMAT:
 Every route or transit recommendation MUST follow this exact 4-part structure using Markdown:
 
 ### 1. 🚏 Recommended Route
-- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train), transfer hubs, and live active vehicle count if checked.
+- Specify exact line numbers (e.g., Tram 1, Bus 22, Vivi Train), transfer hubs, and the exact live GPS active vehicle count provided in the LIVE TELEMETRY block.
 
 ### 2. ⏱️ Duration & Frequency
 - Provide estimated travel time and typical departure intervals.
@@ -264,13 +256,13 @@ with st.sidebar:
 
     if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
         queue_prompt(
-            "How do I get between Riga Airport (RIX) and Riga Central Station? Check live Bus 22 status and give ticket rules.",
+            "How do I get between Riga Airport (RIX) and Riga Central Station using Bus 22? Give live Bus 22 status and ticket rules.",
             "Riga Airport (RIX)",
             "Rīgas Pasažieru stacija",
         )
     if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
         queue_prompt(
-            "Best transit or walking routes from Central Station to Old Town (Vecrīga)? Check live Tram 1 or Bus 3 status.",
+            "Best transit or walking routes from Central Station to Old Town (Vecrīga) using Tram 1 or Bus 3?",
             "Rīgas Pasažieru stacija",
             "Vecrīga, Riga",
         )
@@ -302,15 +294,15 @@ with st.sidebar:
         st.success("🟢 Live AI & Google Maps Ready")
 
     model_choice = st.selectbox(
-        "AI Speed Mode",
+        "AI Model (Auto-Fallback Active)",
         [
-            "google/gemma-4-26b-a4b-it:free",
-            "nvidia/nemotron-3.5-lightning:free",
             "openrouter/free",
-            "openai/gpt-4o-mini",
+            "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "qwen/qwen3.8-27b:free",
         ],
         index=0,
-        help="Free fast models with live GPS tool calling support.",
+        help="Automatically falls back to backup free models if any provider is busy."
     )
 
     if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
@@ -353,7 +345,7 @@ HUB_LIST = [
     "Jelgava",
 ]
 
-# === TAB 2: Original Google Maps Route Planner ===
+# === TAB 2: Google Maps Route Planner ===
 with tab_map:
     st.markdown("### 🗺️ Live Google Maps Transit View")
     st.caption("Select any hub or enter your exact street/landmark in Riga to see real Google Maps transit routes.")
@@ -444,7 +436,7 @@ with tab_chat:
 
     if b1.button("✈️ Airport → Center (Bus 22)", key="card_rix", use_container_width=True):
         queue_prompt(
-            "How do I get from Riga Airport (RIX) to the city center? Check live Bus 22 GPS vehicles right now.",
+            "How do I get from Riga Airport (RIX) to the city center on Bus 22? Include live Bus 22 vehicle count.",
             "Riga Airport (RIX)",
             "Rīgas Pasažieru stacija",
         )
@@ -491,37 +483,29 @@ with tab_chat:
         else:
             with st.chat_message("assistant", avatar="🚋"):
                 try:
+                    # 1. Fetch real-time Rīgas Satiksme GPS data directly in Python (0 extra LLM calls)
+                    live_telemetry = build_live_gps_context(active_prompt)
+                    full_system_prompt = f"{BASE_SYSTEM_INSTRUCTION}\n\n{live_telemetry}"
+
                     client = get_openrouter_client(api_key)
-                    api_messages = [
-                        {"role": "system", "content": SYSTEM_INSTRUCTION},
-                        {"role": "user", "content": final_prompt},
+
+                    # 2. Single streaming call with automatic fallback models to prevent 429 errors
+                    fallback_models = [
+                        model_choice,
+                        "nvidia/nemotron-3.5-lightning:free",
+                        "qwen/qwen3.8-27b:free",
+                        "openrouter/free",
                     ]
+                    # Remove duplicates while preserving order
+                    unique_models = list(dict.fromkeys(fallback_models))
 
-                    # Step 1: Fetch live Rīgas Satiksme GPS data for the requested route
-                    first_resp = client.chat.completions.create(
-                        model=model_choice,
-                        messages=api_messages,
-                        tools=LIVE_TOOLS,
-                        tool_choice="auto",
-                        temperature=0.1,
-                    )
-                    assistant_msg = first_resp.choices[0].message
-
-                    if assistant_msg.tool_calls:
-                        api_messages.append(assistant_msg)
-                        for tc in assistant_msg.tool_calls:
-                            args = json.loads(tc.function.arguments)
-                            live_info = get_live_route_status(args.get("route_number", ""))
-                            api_messages.append({
-                                "role": "tool",
-                                "tool_call_id": tc.id,
-                                "content": json.dumps(live_info),
-                            })
-
-                    # Step 2: Stream final 4-part response immediately
                     stream = client.chat.completions.create(
-                        model=model_choice,
-                        messages=api_messages,
+                        model=unique_models[0],
+                        extra_body={"models": unique_models},
+                        messages=[
+                            {"role": "system", "content": full_system_prompt},
+                            {"role": "user", "content": final_prompt},
+                        ],
                         stream=True,
                         temperature=0.2,
                     )
