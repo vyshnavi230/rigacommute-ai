@@ -18,13 +18,64 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Google Maps-Style Instant Autocomplete (Cached per query to prevent keystroke lag) ---
+# --- Reverse Geocoding: Converts Raw Coordinates into Exact Riga Street & Neighborhood Name ---
+@st.cache_data(ttl=3600, show_spinner=False)
+def reverse_geocode_coords(lat: float, lon: float) -> str:
+    """Converts (lat, lon) into a clean human-readable street & district name."""
+    try:
+        url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=16&addressdetails=1"
+        headers = {"User-Agent": "RigaCommuteAI/1.0"}
+        resp = requests.get(url, headers=headers, timeout=4)
+        if resp.status_code == 200:
+            addr = resp.json().get("address", {})
+            road = addr.get("road") or addr.get("pedestrian") or addr.get("suburb") or addr.get("neighbourhood")
+            district = addr.get("suburb") or addr.get("neighbourhood") or addr.get("city_district") or addr.get("city") or "Rīga"
+            city = addr.get("city") or addr.get("town") or "Rīga"
+            if road and district and road.lower() != district.lower():
+                return f"{road}, {district}, {city}"
+            if road:
+                return f"{road}, {city}"
+            return f"{district}, {city}"
+    except Exception:
+        pass
+    return "Centrs, Rīga"
+
+# --- Visitor IP Auto-Detection via st.context.headers (No JS Reload, No US-Server Bug!) ---
+@st.cache_data(ttl=3600, show_spinner=False)
+def lookup_visitor_ip_location(visitor_ip: str) -> tuple[str, str]:
+    """Resolves the actual visitor's IP address (from request headers) to (coords, place_name)."""
+    if not visitor_ip:
+        return "", ""
+    try:
+        # ip-api.com supports direct visitor IP lookup without API keys
+        resp = requests.get(f"http://ip-api.com/json/{visitor_ip}?fields=status,city,regionName,lat,lon", timeout=3)
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("status") == "success" and data.get("lat") and data.get("lon"):
+                lat_f = round(float(data["lat"]), 5)
+                lon_f = round(float(data["lon"]), 5)
+                place_name = reverse_geocode_coords(lat_f, lon_f)
+                return f"{lat_f},{lon_f}", place_name
+    except Exception:
+        pass
+    return "", ""
+
+def get_visitor_ip() -> str:
+    """Extracts the real visitor IP from Streamlit request headers."""
+    try:
+        headers = st.context.headers
+        forwarded = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for") or ""
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        real_ip = headers.get("X-Real-Ip") or headers.get("x-real-ip") or ""
+        return real_ip.strip()
+    except Exception:
+        return ""
+
+# --- Google Maps-Style Instant Autocomplete (Cached per query) ---
 @st.cache_data(ttl=600, show_spinner=False)
 def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
-    """
-    Returns instant Google Maps-style place suggestions as the user types:
-    '📍 Place Name — Street, District, Rīga'
-    """
+    """Returns instant Google Maps-style place suggestions as the user types."""
     if not searchterm or len(searchterm.strip()) < 2:
         return [
             ("📍 Domina Shopping — Ieriķu iela 3, Purvciems, Rīga", "Domina Shopping, Ieriķu iela 3, Rīga"),
@@ -84,34 +135,11 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
     fallback_val = f"{searchterm.strip()}, Rīga"
     return [(f"📍 {fallback_val}", fallback_val)]
 
-# --- Reverse Geocoding: Converts Raw Coordinates into Exact Riga Street & Neighborhood Name ---
-@st.cache_data(ttl=3600, show_spinner=False)
-def reverse_geocode_coords(lat: float, lon: float) -> str:
-    """Converts (lat, lon) into a clean human-readable street & district name."""
-    try:
-        url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=16&addressdetails=1"
-        headers = {"User-Agent": "RigaCommuteAI/1.0"}
-        resp = requests.get(url, headers=headers, timeout=4)
-        if resp.status_code == 200:
-            addr = resp.json().get("address", {})
-            road = addr.get("road") or addr.get("pedestrian") or addr.get("suburb") or addr.get("neighbourhood")
-            district = addr.get("suburb") or addr.get("neighbourhood") or addr.get("city_district") or addr.get("city") or "Rīga"
-            city = addr.get("city") or addr.get("town") or "Rīga"
-            if road and district and road.lower() != district.lower():
-                return f"{road}, {district}, {city}"
-            if road:
-                return f"{road}, {city}"
-            return f"{district}, {city}"
-    except Exception:
-        pass
-    return "Centrs, Rīga"
-
-# --- Live Rīgas Satiksme Telemetry (Cached 20s for real-time speed) ---
+# --- Live Rīgas Satiksme Telemetry (Cached 20s) ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
 
 @st.cache_data(ttl=20, show_spinner=False)
 def fetch_all_live_vehicles() -> list[dict]:
-    """Downloads all active Riga buses, trams, and trolleybuses from live GPS."""
     try:
         resp = requests.get(GPS_URL, timeout=4)
         resp.raise_for_status()
@@ -131,7 +159,6 @@ def fetch_all_live_vehicles() -> list[dict]:
         return []
 
 def build_live_gps_context(user_text: str) -> str:
-    """Extracts any route numbers mentioned by the user and returns live GPS counts."""
     vehicles = fetch_all_live_vehicles()
     if not vehicles:
         return "LIVE GPS STATUS: Rīgas Satiksme live GPS feed is active."
@@ -154,7 +181,6 @@ def build_live_gps_context(user_text: str) -> str:
 
 # --- Extract Destination & Origin From Free-Text Chat ---
 def update_map_from_chat(prompt_text: str, current_coords: str):
-    """Updates st.session_state.map_route dynamically whenever the user types a destination in chat."""
     cleaned_prompt = re.sub(
         r"\b(?:i\s+want\s+to\s+go|i\s+want\s+to\s+visit|how\s+do\s+i\s+get|how\s+to\s+go|take\s+me|route)\b",
         "",
@@ -194,7 +220,7 @@ def get_openrouter_client(key: str):
         api_key=key,
     )
 
-# --- Custom CSS (Includes dark iframe background so map transitions never flash white) ---
+# --- Custom CSS ---
 st.markdown("""
 <style>
     .stApp {
@@ -326,11 +352,12 @@ CRITICAL RULES:
 * **📍 Top Places Nearby:** 2 notable landmarks, shops, or parks within walking distance of the requested destination.
 """
 
-# --- Session State Initialization ---
+# --- Auto-Detect Visitor Location via Request Headers on First Load (No Reload Glitch) ---
 if "user_gps" not in st.session_state:
-    st.session_state.user_gps = ""
-if "user_place_name" not in st.session_state:
-    st.session_state.user_place_name = ""
+    visitor_ip = get_visitor_ip()
+    ip_coords, ip_place = lookup_visitor_ip_location(visitor_ip)
+    st.session_state.user_gps = ip_coords
+    st.session_state.user_place_name = ip_place
 
 # --- Hero Header ---
 st.markdown("""
@@ -346,7 +373,7 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Live Location Bar (Clean, zero-reload GPS + Street Input) ---
+# --- Live Location Bar (Auto-Detected Visitor Location + Pinpoint GPS Button + Editable Street) ---
 gps_col1, gps_col2, gps_col3 = st.columns([0.55, 2.15, 1.3])
 with gps_col1:
     loc_data = streamlit_geolocation()
@@ -363,15 +390,15 @@ if loc_data and loc_data.get("latitude") is not None and loc_data.get("longitude
 
 with gps_col2:
     if st.session_state.user_place_name:
-        st.success(f"📍 **Detected Location:** **{st.session_state.user_place_name}**")
+        st.success(f"📍 **Your Current Location:** **{st.session_state.user_place_name}**")
     else:
-        st.info("👆 **Tap the GPS target icon on the left** to share exact street location, or type your stop on the right →")
+        st.info("👆 **Tap the GPS target icon on the left** for exact street location, or type your street/stop on the right →")
 
 with gps_col3:
     manual_origin = st.text_input(
         "Starting Street / Stop",
         value=st.session_state.user_place_name,
-        placeholder="e.g. Lienes iela, Avoti, Rīga...",
+        placeholder="Type your street or stop...",
         label_visibility="collapsed",
     )
     if manual_origin and manual_origin != st.session_state.user_place_name:
@@ -382,7 +409,7 @@ current_place = st.session_state.user_place_name or "Centrs, Rīga"
 current_coords = st.session_state.user_gps or current_place
 
 if "messages" not in st.session_state:
-    start_intro = f"**{st.session_state.user_place_name}**" if st.session_state.user_place_name else "your location (tap the 📍 icon above or enter your street)"
+    start_intro = f"**{st.session_state.user_place_name}**" if st.session_state.user_place_name else "your location"
     st.session_state.messages = [
         {
             "role": "assistant",
