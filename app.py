@@ -487,27 +487,38 @@ with tab_chat:
 
     st.divider()
 
+    # Render full chat history in chronological order
     for msg in st.session_state.messages:
         avatar = "🚋" if msg["role"] == "assistant" else "🧑"
         with st.chat_message(msg["role"], avatar=avatar):
             st.markdown(msg["content"])
 
-    user_input = st.chat_input("Ask anything (e.g., How do I get from my location to Old Town?)...")
-    active_prompt = st.session_state.pending_prompt or user_input
+    # Show live Google Maps route expander below the latest conversation
+    if len(st.session_state.messages) > 1:
+        map_o, map_d = st.session_state.map_route
+        with st.expander(f"🗺️ View Live Google Maps Route: {map_o} → {map_d}", expanded=False):
+            render_google_map(map_o, map_d, height=340)
 
-    if active_prompt:
-        st.session_state.pending_prompt = None
-        mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
-        gps_note = f" [User's current live GPS coordinates: {st.session_state.user_gps}]" if st.session_state.user_gps else ""
-        final_prompt = active_prompt + mode_note + gps_note
+# --- Pinned Bottom Chat Input (Must sit OUTSIDE tabs to dock at the bottom!) ---
+user_input = st.chat_input("Ask anything (e.g., How do I get from my location to Old Town?)...")
+active_prompt = st.session_state.pending_prompt or user_input
 
-        st.session_state.messages.append({"role": "user", "content": active_prompt})
-        with st.chat_message("user", avatar="🧑"):
-            st.markdown(active_prompt)
+if active_prompt:
+    st.session_state.pending_prompt = None
+    mode_note = f" (User preference: {selected_mode})" if selected_mode and selected_mode != "All Modes" else ""
+    gps_note = f" [User's current live GPS coordinates: {st.session_state.user_gps}]" if st.session_state.user_gps else ""
+    final_prompt = active_prompt + mode_note + gps_note
 
-        if not api_key:
-            st.error("Please add your OpenRouter API key in Streamlit Secrets.")
-        else:
+    st.session_state.messages.append({"role": "user", "content": active_prompt})
+
+    if not api_key:
+        st.session_state.messages.append({"role": "assistant", "content": "⚠️ Please add your OpenRouter API key in the sidebar Settings."})
+        st.rerun()
+    else:
+        with tab_chat:
+            with st.chat_message("user", avatar="🧑"):
+                st.markdown(active_prompt)
+
             with st.chat_message("assistant", avatar="🚋"):
                 try:
                     live_telemetry = build_live_gps_context(active_prompt)
@@ -536,9 +547,6 @@ with tab_chat:
                     )
                     reply = st.write_stream(stream)
                     st.session_state.messages.append({"role": "assistant", "content": reply})
-
-                    map_o, map_d = st.session_state.map_route
-                    with st.expander(f"🗺️ View Live Google Maps Route: {map_o} → {map_d}", expanded=True):
-                        render_google_map(map_o, map_d, height=360)
+                    st.rerun()
                 except Exception as e:
                     st.error(f"Error generating response: {e}")
