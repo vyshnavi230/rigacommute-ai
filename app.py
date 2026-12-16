@@ -124,7 +124,7 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
     fallback_val = f"{searchterm.strip()}, Rīga"
     return [(f"📍 {fallback_val}", fallback_val)]
 
-# --- Live Rīgas Satiksme GPS Telemetry (Used by both AI & Live Radar Map) ---
+# --- Live Rīgas Satiksme GPS Telemetry ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -215,7 +215,7 @@ if "user_gps" not in st.session_state:
     st.session_state.user_gps = ip_coords
     st.session_state.user_place_name = ip_place
 
-# --- Sidebar Settings (100% Functional Controls) ---
+# --- Sidebar Settings ---
 with st.sidebar:
     st.markdown("## ⚙️ Control Center")
 
@@ -283,7 +283,7 @@ with st.sidebar:
             use_container_width=True,
         )
 
-# --- Dynamic Theme CSS Engine (Responds live to Sidebar Theme Selector) ---
+# --- Dynamic Theme CSS Engine ---
 THEME_STYLES = {
     "Midnight Neon (Dark)": {
         "bg": "radial-gradient(circle at top right, #1e1b4b 0%, #0b1120 45%, #070b14 100%)",
@@ -459,7 +459,7 @@ def render_google_map(origin_name: str, dest_name: str, height: int = 440):
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
-# --- Dynamic System Prompt Driven by Sidebar Settings ---
+# --- Dynamic System Prompt ---
 accessibility_rule = (
     "- ACCESSIBILITY PRIORITY: Recommend ONLY step-free low-floor trams (e.g., Tram 1, 5, 7, 11) and low-floor buses/trolleybuses, and avoid underground pedestrian tunnels with stairs."
     if step_free_only
@@ -491,7 +491,7 @@ CRITICAL RULES:
 * **📍 Top Places Nearby:** 2 notable landmarks, shops, or parks within walking distance of the requested destination.
 """
 
-# --- Hero Header with Live Riga Time Badge ---
+# --- Hero Header ---
 riga_now = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%H:%M EET")
 all_vehicles_preview = fetch_all_live_vehicles()
 active_fleet_count = len(all_vehicles_preview)
@@ -650,43 +650,69 @@ with tab_map:
     if origin_val and dest_val:
         render_google_map(origin_val, dest_val, height=460)
 
-# === TAB 3: NEW Live Riga Vehicle Radar (Interactive Folium Map) ===
+# === TAB 3: Live Riga Vehicle Radar (With Manual Refresh & User Location Pin) ===
 with tab_radar:
     st.markdown("### 📡 Live Rīgas Satiksme Fleet Radar")
-    st.caption("Track real-time GPS positions and speeds of buses, trams, and trolleybuses across Riga right now.")
+    st.caption("Track real-time GPS positions and speeds of buses, trams, and trolleybuses relative to your location.")
 
-    r_col1, r_col2, r_col3 = st.columns([1.5, 1, 1])
+    r_col1, r_col2, r_col3, r_col4 = st.columns([1.6, 0.8, 0.8, 0.8])
     with r_col1:
         radar_route = st.text_input(
-            "Filter by Route Number (leave blank for live city overview)",
+            "Filter by Route Number (leave blank for all)",
             placeholder="e.g. 22, 1, 15, 3, 17...",
         )
+    with r_col4:
+        st.write("")
+        st.write("")
+        if st.button("🔄 Refresh Radar", key="refresh_radar_btn", use_container_width=True):
+            fetch_all_live_vehicles.clear()
+            st.rerun()
+
+    live_fleet_now = fetch_all_live_vehicles()
     filtered_vehicles = [
-        v for v in all_vehicles_preview
+        v for v in live_fleet_now
         if not radar_route.strip() or v["route"].lower() == radar_route.strip().lower()
     ]
     avg_spd = round(sum(v["speed_kmh"] for v in filtered_vehicles) / len(filtered_vehicles), 1) if filtered_vehicles else 0
 
     with r_col2:
-        st.metric("Active Vehicles Shown", len(filtered_vehicles))
+        st.metric("Active Vehicles", len(filtered_vehicles))
     with r_col3:
-        st.metric("Avg Fleet Speed", f"{avg_spd} km/h")
+        st.metric("Avg Speed", f"{avg_spd} km/h")
 
-    radar_map = folium.Map(location=[56.9496, 24.1052], zoom_start=12, tiles="CartoDB dark_matter")
+    # Parse user's coordinates if available so we can plot their pin & center the radar on them
+    user_lat_lon = None
+    coord_match = re.match(r"^(-?\d+\.\d+),\s*(-?\d+\.\d+)$", str(current_coords).strip())
+    if coord_match:
+        user_lat_lon = [float(coord_match.group(1)), float(coord_match.group(2))]
+
+    map_center = user_lat_lon if user_lat_lon else [56.9496, 24.1052]
+    map_zoom = 13 if user_lat_lon else 12
+    radar_map = folium.Map(location=map_center, zoom_start=map_zoom, tiles="CartoDB dark_matter")
+
+    # Plot user's own location pin on the radar
+    if user_lat_lon:
+        folium.Marker(
+            location=user_lat_lon,
+            popup=f"<b>📍 You Are Here</b><br>{current_place}",
+            tooltip=f"📍 Your Location ({current_place})",
+            icon=folium.Icon(color="orange", icon="user", prefix="fa"),
+        ).add_to(radar_map)
+
     type_colors = {"Tram": "#ef4444", "Trolleybus": "#3b82f6", "Bus": "#10b981"}
-
     for v in filtered_vehicles[:180]:
         folium.CircleMarker(
             location=[v["lat"], v["lon"]],
             radius=6,
             color=type_colors.get(v["type"], "#38bdf8"),
             fill=True,
-            fill_opacity=0.85,
+            fill_opacity=0.88,
+            tooltip=f"{v['type']} {v['route']} ({v['speed_kmh']} km/h)",
             popup=f"<b>{v['type']} {v['route']}</b><br>Speed: {v['speed_kmh']} km/h<br>ID: {v['vehicle_id']}",
         ).add_to(radar_map)
 
-    st_folium(radar_map, width=None, height=430, returned_objects=[])
-    st.caption("🔴 Red = Trams  •  🔵 Blue = Trolleybuses  •  🟢 Green = City Buses (updates every 20s)")
+    st_folium(radar_map, width=None, height=440, returned_objects=[])
+    st.caption("🟠 Orange Pin = Your Location  •  🔴 Red = Trams  •  🔵 Blue = Trolleybuses  •  🟢 Green = Buses")
 
 # === TAB 4: Smart Fare Optimizer ===
 with tab_calc:
