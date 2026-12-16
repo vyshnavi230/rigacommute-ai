@@ -20,7 +20,7 @@ st.set_page_config(
 # --- Reverse Geocoding: Converts Raw Coordinates into Exact Riga Street & Neighborhood Name ---
 @st.cache_data(ttl=3600, show_spinner=False)
 def reverse_geocode_coords(lat: float, lon: float) -> str:
-    """Converts (lat, lon) into a clean human-readable Riga street & district name."""
+    """Converts (lat, lon) into a clean human-readable street & district name."""
     try:
         url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=16&addressdetails=1"
         headers = {"User-Agent": "RigaCommuteAI/1.0"}
@@ -29,32 +29,59 @@ def reverse_geocode_coords(lat: float, lon: float) -> str:
             addr = resp.json().get("address", {})
             road = addr.get("road") or addr.get("pedestrian") or addr.get("suburb") or addr.get("neighbourhood")
             district = addr.get("suburb") or addr.get("neighbourhood") or addr.get("city_district") or addr.get("city") or "Rīga"
+            city = addr.get("city") or addr.get("town") or "Rīga"
             if road and district and road.lower() != district.lower():
-                return f"{road}, {district}, Rīga"
+                return f"{road}, {district}, {city}"
             if road:
-                return f"{road}, Rīga"
-            return f"{district}, Rīga"
+                return f"{road}, {city}"
+            return f"{district}, {city}"
     except Exception:
         pass
-    return "Centrs (Central Riga), Rīga"
+    return "Your Current Location (Rīga)"
 
-# --- Automatic Location Detection on Page Load ---
-@st.cache_data(ttl=3600, show_spinner=False)
-def detect_initial_location() -> tuple[str, str]:
-    """Auto-detects visitor's location and returns (coords_for_maps, exact_place_name)."""
-    try:
-        resp = requests.get("https://ipapi.co/json/", timeout=3)
-        if resp.status_code == 200:
-            data = resp.json()
-            lat = data.get("latitude")
-            lon = data.get("longitude")
-            if lat and lon:
-                lat_f, lon_f = round(float(lat), 5), round(float(lon), 5)
-                place_name = reverse_geocode_coords(lat_f, lon_f)
-                return f"{lat_f},{lon_f}", place_name
-    except Exception:
-        pass
-    return "56.9496,24.1052", "Stacijas laukums, Centrs, Rīga"
+# --- Client-Side Auto Location Detector (Runs in Visitor's Browser, NOT on US Server) ---
+def inject_browser_location_detector():
+    """Runs in the user's browser to auto-detect IP/GPS location and pass lat/lon via URL query params."""
+    if "lat" in st.query_params and "lon" in st.query_params:
+        return
+    components.html(
+        """
+        <script>
+        (function() {
+            const url = new URL(window.parent.location.href);
+            if (url.searchParams.has('lat') && url.searchParams.has('lon')) return;
+
+            function setCoords(lat, lon) {
+                url.searchParams.set('lat', lat.toFixed(5));
+                url.searchParams.set('lon', lon.toFixed(5));
+                window.parent.history.replaceState({}, '', url);
+                window.parent.location.reload();
+            }
+
+            // 1. Try exact browser GPS first (if already permitted)
+            if (navigator.permissions && navigator.geolocation) {
+                navigator.permissions.query({ name: 'geolocation' }).then(function(result) {
+                    if (result.state === 'granted') {
+                        navigator.geolocation.getCurrentPosition(function(pos) {
+                            setCoords(pos.coords.latitude, pos.coords.longitude);
+                        });
+                    } else {
+                        // 2. Fallback to visitor's browser IP geolocation (accurate to city/district)
+                        fetch('https://ipapi.co/json/')
+                            .then(r => r.json())
+                            .then(d => {
+                                if (d && d.latitude && d.longitude) {
+                                    setCoords(parseFloat(d.latitude), parseFloat(d.longitude));
+                                }
+                            }).catch(() => {});
+                    }
+                });
+            }
+        })();
+        </script>
+        """,
+        height=0,
+    )
 
 # --- Live Rīgas Satiksme Telemetry (Cached 20s for real-time speed) ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
@@ -276,30 +303,20 @@ CRITICAL RULES:
 * **📍 Top Places Nearby:** 2 notable landmarks, shops, or parks within walking distance of the requested destination.
 """
 
-# --- Initialize Auto-Location & Session State ---
-auto_coords, auto_place_name = detect_initial_location()
+# --- Run Client-Side Browser Location Detection ---
+inject_browser_location_detector()
 
-if "user_gps" not in st.session_state or not st.session_state.user_gps:
-    st.session_state.user_gps = auto_coords
-if "user_place_name" not in st.session_state or not st.session_state.user_place_name:
-    st.session_state.user_place_name = auto_place_name
+# Read browser-detected coordinates from URL query parameters if available
+qp_lat = st.query_params.get("lat")
+qp_lon = st.query_params.get("lon")
 
-if "messages" not in st.session_state:
-    st.session_state.messages = [
-        {
-            "role": "assistant",
-            "content": f"Sveiki! Your current starting location is **{st.session_state.user_place_name}**. Ask for any destination (e.g., *\"How do I go to Domina Mall?\"*) or tap a Quick Action Card below."
-        }
-    ]
-if "pending_prompt" not in st.session_state:
-    st.session_state.pending_prompt = None
-if "map_route" not in st.session_state:
-    st.session_state.map_route = (st.session_state.user_gps, "Origo Shopping Center, Riga")
-
-def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
-    st.session_state.pending_prompt = prompt_text
-    if origin and dest:
-        st.session_state.map_route = (origin, dest)
+if "user_gps" not in st.session_state:
+    if qp_lat and qp_lon:
+        st.session_state.user_gps = f"{qp_lat},{qp_lon}"
+        st.session_state.user_place_name = reverse_geocode_coords(float(qp_lat), float(qp_lon))
+    else:
+        st.session_state.user_gps = ""
+        st.session_state.user_place_name = ""
 
 # --- Hero Header ---
 st.markdown("""
@@ -315,25 +332,58 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# --- Top Live Location Bar ---
-gps_col1, gps_col2 = st.columns([0.6, 3.4])
+# --- Live Location Bar (Browser GPS Button + Editable Starting Stop/Street) ---
+gps_col1, gps_col2, gps_col3 = st.columns([0.55, 2.15, 1.3])
 with gps_col1:
     loc_data = streamlit_geolocation()
-with gps_col2:
-    if loc_data and loc_data.get("latitude") is not None and loc_data.get("longitude") is not None:
-        lat_val = round(loc_data["latitude"], 6)
-        lon_val = round(loc_data["longitude"], 6)
-        new_gps = f"{lat_val},{lon_val}"
-        if st.session_state.user_gps != new_gps:
-            st.session_state.user_gps = new_gps
-            st.session_state.user_place_name = reverse_geocode_coords(lat_val, lon_val)
-            st.session_state.map_route = (new_gps, st.session_state.map_route[1])
-        st.success(f"📍 **Your Current Location:** **{st.session_state.user_place_name}**")
-    else:
-        st.success(f"📍 **Your Current Location:** **{st.session_state.user_place_name}** *(tap the target icon on the left to refresh exact street GPS)*")
 
-current_coords = st.session_state.user_gps
-current_place = st.session_state.user_place_name
+if loc_data and loc_data.get("latitude") is not None and loc_data.get("longitude") is not None:
+    lat_val = round(loc_data["latitude"], 6)
+    lon_val = round(loc_data["longitude"], 6)
+    new_gps = f"{lat_val},{lon_val}"
+    if st.session_state.user_gps != new_gps:
+        st.session_state.user_gps = new_gps
+        st.session_state.user_place_name = reverse_geocode_coords(lat_val, lon_val)
+        if "map_route" in st.session_state:
+            st.session_state.map_route = (new_gps, st.session_state.map_route[1])
+
+with gps_col2:
+    if st.session_state.user_place_name:
+        st.success(f"📍 **Detected Location:** **{st.session_state.user_place_name}**")
+    else:
+        st.info("👆 **Tap the GPS target icon on the left** to share exact street location, or type your stop on the right →")
+
+with gps_col3:
+    manual_origin = st.text_input(
+        "Starting Street / Stop",
+        value=st.session_state.user_place_name,
+        placeholder="e.g. Purvciems, Jugla, Imanta...",
+        label_visibility="collapsed",
+    )
+    if manual_origin and manual_origin != st.session_state.user_place_name:
+        st.session_state.user_place_name = manual_origin
+        st.session_state.user_gps = manual_origin
+
+current_place = st.session_state.user_place_name or "Centrs, Rīga"
+current_coords = st.session_state.user_gps or current_place
+
+if "messages" not in st.session_state:
+    start_intro = f"**{st.session_state.user_place_name}**" if st.session_state.user_place_name else "your location (tap the 📍 icon above or enter your street)"
+    st.session_state.messages = [
+        {
+            "role": "assistant",
+            "content": f"Sveiki! Your current starting location is {start_intro}. Ask for any destination (e.g., *\"How do I go to Domina Mall?\"*) or tap a Quick Action Card below."
+        }
+    ]
+if "pending_prompt" not in st.session_state:
+    st.session_state.pending_prompt = None
+if "map_route" not in st.session_state:
+    st.session_state.map_route = (current_coords, "Origo Shopping Center, Riga")
+
+def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
+    st.session_state.pending_prompt = prompt_text
+    if origin and dest:
+        st.session_state.map_route = (origin, dest)
 
 # --- Sidebar with Clickable Hub Buttons ---
 with st.sidebar:
