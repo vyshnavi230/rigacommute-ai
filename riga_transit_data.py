@@ -30,3 +30,67 @@ RIGA_TRANSIT_KNOWLEDGE = """
   * Tram 1: Direct route across Akmens tilts (~25–30 mins).
 - Micro-mobility: Bolt and Tuul e-scooters available across central Riga via their respective apps.
 """
+# --- KEEP YOUR EXISTING RIGA_TRANSIT_KNOWLEDGE ABOVE THIS LINE ---
+
+import time
+import requests
+import streamlit as st
+from google.transit import gtfs_realtime_pb2
+
+GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
+TRIP_UPDATES_URL = "https://saraksti.rigassatiksme.lv/trip_updates.pb"
+
+@st.cache_data(ttl=20, show_spinner=False)
+def get_live_vehicle_positions(route_filter: str = "") -> list[dict]:
+    """Fetches real-time GPS positions of Riga buses, trams, and trolleybuses."""
+    try:
+        resp = requests.get(GPS_URL, timeout=5)
+        resp.raise_for_status()
+        vehicles = []
+        for line in resp.text.strip().splitlines():
+            parts = line.split(",")
+            if len(parts) >= 7:
+                t_type, route_num, lon, lat = parts[0], parts[1], parts[2], parts[3]
+                if route_filter and route_filter.strip() != route_num.strip():
+                    continue
+                vehicles.append({
+                    "type": {"1": "Trolleybus", "2": "Bus", "3": "Tram"}.get(t_type, "Transit"),
+                    "route": route_num,
+                    "lat": int(lat) / 1_000_000,
+                    "lon": int(lon) / 1_000_000,
+                    "vehicle_id": parts[6]
+                })
+        return vehicles
+    except Exception:
+        return []
+
+@st.cache_data(ttl=20, show_spinner=False)
+def get_live_route_status(route_number: str) -> dict:
+    """Fetches real-time trip delays and active vehicle count for the LLM."""
+    try:
+        vehicles = get_live_vehicle_positions(route_filter=route_number)
+        resp = requests.get(TRIP_UPDATES_URL, timeout=5)
+        resp.raise_for_status()
+        feed = gtfs_realtime_pb2.FeedMessage()
+        feed.ParseFromString(resp.content)
+
+        delays = []
+        for entity in feed.entity:
+            if entity.HasField("trip_update"):
+                trip = entity.trip_update.trip
+                if route_number.lower() in trip.route_id.lower():
+                    for stu in entity.trip_update.stop_time_update:
+                        if stu.HasField("arrival") and stu.arrival.HasField("delay"):
+                            delays.append(stu.arrival.delay)
+
+        avg_delay_min = round((sum(delays) / len(delays)) / 60, 1) if delays else 0
+        return {
+            "status": "live",
+            "timestamp_unix": int(time.time()),
+            "route": route_number,
+            "active_vehicles_on_map": len(vehicles),
+            "average_delay_minutes": avg_delay_min,
+            "sample_vehicles": vehicles[:5]
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
