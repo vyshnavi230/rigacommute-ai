@@ -1,11 +1,14 @@
+import datetime
 import os
 import re
 import time
 import urllib.parse
+import folium
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from openai import OpenAI
+from streamlit_folium import st_folium
 from streamlit_geolocation import streamlit_geolocation
 from streamlit_searchbox import st_searchbox
 from riga_transit_data import RIGA_TRANSIT_KNOWLEDGE
@@ -18,10 +21,9 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Reverse Geocoding: Converts Raw Coordinates into Exact Riga Street & Neighborhood Name ---
+# --- Reverse Geocoding ---
 @st.cache_data(ttl=3600, show_spinner=False)
 def reverse_geocode_coords(lat: float, lon: float) -> str:
-    """Converts (lat, lon) into a clean human-readable street & district name."""
     try:
         url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=16&addressdetails=1"
         headers = {"User-Agent": "RigaCommuteAI/1.0"}
@@ -40,14 +42,12 @@ def reverse_geocode_coords(lat: float, lon: float) -> str:
         pass
     return "Centrs, Rīga"
 
-# --- Visitor IP Auto-Detection via st.context.headers (No JS Reload, No US-Server Bug!) ---
+# --- Visitor IP Auto-Detection via Request Headers ---
 @st.cache_data(ttl=3600, show_spinner=False)
 def lookup_visitor_ip_location(visitor_ip: str) -> tuple[str, str]:
-    """Resolves the actual visitor's IP address (from request headers) to (coords, place_name)."""
     if not visitor_ip:
         return "", ""
     try:
-        # ip-api.com supports direct visitor IP lookup without API keys
         resp = requests.get(f"http://ip-api.com/json/{visitor_ip}?fields=status,city,regionName,lat,lon", timeout=3)
         if resp.status_code == 200:
             data = resp.json()
@@ -61,7 +61,6 @@ def lookup_visitor_ip_location(visitor_ip: str) -> tuple[str, str]:
     return "", ""
 
 def get_visitor_ip() -> str:
-    """Extracts the real visitor IP from Streamlit request headers."""
     try:
         headers = st.context.headers
         forwarded = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for") or ""
@@ -72,10 +71,9 @@ def get_visitor_ip() -> str:
     except Exception:
         return ""
 
-# --- Google Maps-Style Instant Autocomplete (Cached per query) ---
+# --- Google Maps-Style Instant Autocomplete ---
 @st.cache_data(ttl=600, show_spinner=False)
 def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
-    """Returns instant Google Maps-style place suggestions as the user types."""
     if not searchterm or len(searchterm.strip()) < 2:
         return [
             ("📍 Domina Shopping — Ieriķu iela 3, Purvciems, Rīga", "Domina Shopping, Ieriķu iela 3, Rīga"),
@@ -85,16 +83,9 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
             ("📍 Riga International Airport (RIX) — Mārupes novads", "Riga International Airport (RIX), Latvia"),
             ("📍 Vecrīga (Old Town) — Doma laukums, Rīga", "Doma laukums, Vecrīga, Rīga"),
         ]
-
     try:
         url = "https://photon.komoot.io/api/"
-        params = {
-            "q": searchterm.strip(),
-            "lat": 56.9496,
-            "lon": 24.1052,
-            "limit": 7,
-            "lang": "en",
-        }
+        params = {"q": searchterm.strip(), "lat": 56.9496, "lon": 24.1052, "limit": 7, "lang": "en"}
         resp = requests.get(url, params=params, timeout=3)
         if resp.status_code == 200:
             features = resp.json().get("features", [])
@@ -126,16 +117,14 @@ def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
                 if value not in seen:
                     seen.add(value)
                     suggestions.append((label, value))
-
             if suggestions:
                 return suggestions
     except Exception:
         pass
-
     fallback_val = f"{searchterm.strip()}, Rīga"
     return [(f"📍 {fallback_val}", fallback_val)]
 
-# --- Live Rīgas Satiksme Telemetry (Cached 20s) ---
+# --- Live Rīgas Satiksme GPS Telemetry (Used by both AI & Live Radar Map) ---
 GPS_URL = "https://saraksti.rigassatiksme.lv/gps.txt"
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -151,7 +140,9 @@ def fetch_all_live_vehicles() -> list[dict]:
                 vehicles.append({
                     "type": {"1": "Trolleybus", "2": "Bus", "3": "Tram"}.get(t_type, "Transit"),
                     "route": r_num.strip(),
-                    "speed_kmh": speed,
+                    "lat": int(lat) / 1_000_000,
+                    "lon": int(lon) / 1_000_000,
+                    "speed_kmh": int(speed) if speed.isdigit() else 0,
                     "vehicle_id": vid,
                 })
         return vehicles
@@ -215,106 +206,241 @@ def update_map_from_chat(prompt_text: str, current_coords: str):
 # --- Cached OpenRouter Client ---
 @st.cache_resource
 def get_openrouter_client(key: str):
-    return OpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key=key,
+    return OpenAI(base_url="https://openrouter.ai/api/v1", api_key=key)
+
+# --- Initialize Location State ---
+if "user_gps" not in st.session_state:
+    visitor_ip = get_visitor_ip()
+    ip_coords, ip_place = lookup_visitor_ip_location(visitor_ip)
+    st.session_state.user_gps = ip_coords
+    st.session_state.user_place_name = ip_place
+
+# --- Sidebar Settings (100% Functional Controls) ---
+with st.sidebar:
+    st.markdown("## ⚙️ Control Center")
+
+    theme_choice = st.selectbox(
+        "🎨 Visual Theme",
+        ["Midnight Neon (Dark)", "Baltic Amber & Slate", "Clean Daylight (Light)"],
+        index=0,
     )
 
-# --- Custom CSS ---
-st.markdown("""
+    reply_lang = st.selectbox(
+        "🌐 Assistant Language",
+        ["English", "Latviešu (Latvian)", "Русский (Russian)"],
+        index=0,
+    )
+
+    detail_level = st.radio(
+        "📏 Response Style",
+        ["Concise 5-Bullet", "Detailed Step-by-Step"],
+        index=0,
+        horizontal=True,
+    )
+
+    step_free_only = st.toggle(
+        "♿ Step-Free / Low-Floor Only",
+        value=False,
+        help="Prioritizes low-floor trams/buses and avoids underground stairs.",
+    )
+
+    st.divider()
+    st.markdown("### 🔑 API & Session")
+    api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
+    if not api_key:
+        api_key = st.text_input("OpenRouter API Key", type="password")
+    else:
+        st.success("🟢 Live AI & Telemetry Connected")
+
+    model_choice = st.selectbox(
+        "🤖 AI Engine",
+        [
+            "openrouter/free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "google/gemma-3-27b-it:free",
+            "mistralai/mistral-small-3.1-24b-instruct:free",
+        ],
+        index=0,
+    )
+
+    col_s1, col_s2 = st.columns(2)
+    with col_s1:
+        if st.button("🔄 Reset", use_container_width=True):
+            st.session_state.messages = [
+                {"role": "assistant", "content": "Sveiki! Chat cleared. Where in Riga are we heading next?"}
+            ]
+            st.session_state.pending_prompt = None
+            st.rerun()
+    with col_s2:
+        chat_export = "\n\n".join(
+            f"[{m['role'].upper()}]: {m['content']}" for m in st.session_state.get("messages", [])
+        )
+        st.download_button(
+            "📥 Save Trip",
+            data=chat_export or "No trip logged yet.",
+            file_name="riga_commute_plan.txt",
+            mime="text/plain",
+            use_container_width=True,
+        )
+
+# --- Dynamic Theme CSS Engine (Responds live to Sidebar Theme Selector) ---
+THEME_STYLES = {
+    "Midnight Neon (Dark)": {
+        "bg": "radial-gradient(circle at top right, #1e1b4b 0%, #0b1120 45%, #070b14 100%)",
+        "hero": "linear-gradient(125deg, #be123c 0%, #881337 35%, #0e7490 85%, #06b6d4 100%)",
+        "card": "rgba(19, 28, 49, 0.85)",
+        "border": "rgba(56, 189, 248, 0.35)",
+        "text": "#f8fafc",
+        "subtext": "#cbd5e1",
+        "accent": "linear-gradient(90deg, #38bdf8, #34d399)",
+    },
+    "Baltic Amber & Slate": {
+        "bg": "radial-gradient(circle at top left, #292524 0%, #1c1917 50%, #0c0a09 100%)",
+        "hero": "linear-gradient(125deg, #b45309 0%, #92400e 45%, #065f46 100%)",
+        "card": "rgba(41, 37, 36, 0.88)",
+        "border": "rgba(245, 158, 11, 0.4)",
+        "text": "#fafaf9",
+        "subtext": "#d6d3d1",
+        "accent": "linear-gradient(90deg, #fbbf24, #34d399)",
+    },
+    "Clean Daylight (Light)": {
+        "bg": "linear-gradient(135deg, #f8fafc 0%, #e0f2fe 50%, #f1f5f9 100%)",
+        "hero": "linear-gradient(125deg, #9f1239 0%, #be123c 45%, #0284c7 100%)",
+        "card": "rgba(255, 255, 255, 0.92)",
+        "border": "rgba(2, 132, 199, 0.35)",
+        "text": "#0f172a",
+        "subtext": "#475569",
+        "accent": "linear-gradient(90deg, #be123c, #0284c7)",
+    },
+}
+t = THEME_STYLES[theme_choice]
+
+st.markdown(f"""
 <style>
-    .stApp {
-        background: radial-gradient(circle at top right, #1e1b4b 0%, #0b1120 45%, #070b14 100%);
-    }
-    .hero-card {
-        background: linear-gradient(125deg, #be123c 0%, #881337 35%, #0e7490 85%, #06b6d4 100%);
-        padding: 1.5rem 2rem;
-        border-radius: 20px;
+    @keyframes gradientShift {{
+        0% {{ background-position: 0% 50%; }}
+        50% {{ background-position: 100% 50%; }}
+        100% {{ background-position: 0% 50%; }}
+    }}
+    .stApp {{
+        background: {t['bg']};
+        color: {t['text']};
+    }}
+    .hero-card {{
+        background: {t['hero']};
+        background-size: 200% 200%;
+        animation: gradientShift 10s ease infinite;
+        padding: 1.6rem 2rem;
+        border-radius: 22px;
         color: #ffffff;
         margin-bottom: 1rem;
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        box-shadow: 0 12px 35px rgba(190, 18, 60, 0.35);
-    }
-    .hero-title {
-        font-size: 2.1rem;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+    }}
+    .hero-top {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+    }}
+    .hero-title {{
+        font-size: 2.15rem;
         font-weight: 900;
         margin: 0;
         letter-spacing: -0.6px;
-    }
-    .hero-sub {
+    }}
+    .live-badge {{
+        background: rgba(15, 23, 42, 0.55);
+        backdrop-filter: blur(8px);
+        padding: 6px 14px;
+        border-radius: 999px;
+        font-size: 0.82rem;
+        font-weight: 700;
+        border: 1px solid rgba(255,255,255,0.25);
+    }}
+    .hero-sub {{
         font-size: 1rem;
-        margin-top: 0.3rem;
+        margin-top: 0.35rem;
         color: #f1f5f9;
         opacity: 0.95;
-    }
-    .pill-container {
+    }}
+    .pill-container {{
         display: flex;
         flex-wrap: wrap;
         gap: 10px;
-        margin-top: 10px;
-    }
-    .mode-pill {
-        padding: 4px 12px;
+        margin-top: 12px;
+    }}
+    .mode-pill {{
+        padding: 4px 13px;
         border-radius: 999px;
         font-size: 0.78rem;
         font-weight: 700;
-    }
-    .pill-tram { background: linear-gradient(90deg, #ef4444, #dc2626); color: white; }
-    .pill-bus { background: linear-gradient(90deg, #3b82f6, #1d4ed8); color: white; }
-    .pill-train { background: linear-gradient(90deg, #f59e0b, #d97706); color: #0f172a; }
-    .pill-scooter { background: linear-gradient(90deg, #10b981, #059669); color: #0f172a; }
-
-    .metric-box {
-        background: linear-gradient(145deg, #162038, #0f172a);
-        border: 1px solid rgba(56, 189, 248, 0.3);
-        border-radius: 16px;
-        padding: 0.85rem;
+        background: rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(6px);
+        color: #ffffff;
+        border: 1px solid rgba(255,255,255,0.2);
+    }}
+    .metric-box {{
+        background: {t['card']};
+        backdrop-filter: blur(12px);
+        border: 1px solid {t['border']};
+        border-radius: 18px;
+        padding: 0.95rem;
         text-align: center;
-    }
-    .metric-price {
-        font-size: 1.4rem;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+        transition: transform 0.2s ease, border-color 0.2s ease;
+    }}
+    .metric-box:hover {{
+        transform: translateY(-3px);
+        border-color: #f43f5e;
+    }}
+    .metric-price {{
+        font-size: 1.45rem;
         font-weight: 900;
-        background: linear-gradient(90deg, #38bdf8, #34d399);
+        background: {t['accent']};
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
-    }
-    .metric-title {
+    }}
+    .metric-title {{
         font-size: 0.8rem;
-        color: #cbd5e1;
-        margin-top: 3px;
+        color: {t['subtext']};
+        margin-top: 4px;
         font-weight: 600;
-    }
-    div.stButton > button {
-        background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-        color: #f8fafc;
-        border: 1px solid rgba(56, 189, 248, 0.45);
+    }}
+    div.stButton > button {{
+        background: {t['card']};
+        color: {t['text']};
+        border: 1px solid {t['border']};
         border-radius: 14px;
-        padding: 0.55rem 0.85rem;
+        padding: 0.6rem 0.9rem;
         font-weight: 700;
         font-size: 0.88rem;
-    }
-    div.stButton > button:hover {
+        transition: all 0.2s ease;
+    }}
+    div.stButton > button:hover {{
         background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
         border-color: #fda4af;
         color: #ffffff;
-    }
-    div.stButton > button[kind="primary"] {
+        transform: translateY(-2px);
+    }}
+    div.stButton > button[kind="primary"] {{
         background: linear-gradient(135deg, #ff3b5c 0%, #e11d48 100%);
         border: none;
         color: white;
-    }
-    [data-testid="stChatMessage"] {
-        background-color: rgba(19, 28, 49, 0.88);
-        border: 1px solid rgba(148, 163, 184, 0.18);
-        border-radius: 16px;
+    }}
+    [data-testid="stChatMessage"] {{
+        background-color: {t['card']};
+        border: 1px solid {t['border']};
+        border-radius: 18px;
         padding: 1rem 1.2rem;
         margin-bottom: 0.8rem;
-    }
-    iframe {
+    }}
+    iframe {{
         border-radius: 16px;
-        border: 2px solid rgba(56, 189, 248, 0.35);
+        border: 2px solid {t['border']};
         background-color: #0f172a !important;
-    }
+    }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -333,17 +459,30 @@ def render_google_map(origin_name: str, dest_name: str, height: int = 440):
     embed_url = f"https://maps.google.com/maps?saddr={saddr}&daddr={daddr}&dirflg=r&output=embed"
     components.iframe(embed_url, height=height, scrolling=False)
 
-# --- System Prompt ---
+# --- Dynamic System Prompt Driven by Sidebar Settings ---
+accessibility_rule = (
+    "- ACCESSIBILITY PRIORITY: Recommend ONLY step-free low-floor trams (e.g., Tram 1, 5, 7, 11) and low-floor buses/trolleybuses, and avoid underground pedestrian tunnels with stairs."
+    if step_free_only
+    else ""
+)
+length_rule = (
+    "- Keep the answer concise (~110–140 words) using the 5-bullet format below."
+    if detail_level == "Concise 5-Bullet"
+    else "- Provide a comprehensive step-by-step guide (~220 words) including exact stop names, transfer directions, timings, ticket rules, and nearby food/landmarks under the 5 headings below."
+)
+
 BASE_SYSTEM_INSTRUCTION = f"""
 You are RigaCommute AI, a smart urban mobility and city guide assistant for Riga and Latvia.
 Verified local fare & hub reference:
 {RIGA_TRANSIT_KNOWLEDGE}
 
 CRITICAL RULES:
+- Respond strictly in **{reply_lang}**.
 - NEVER write raw GPS numbers or latitude/longitude coordinates in your response. Always refer to the user's starting location by its exact human-readable street/district name provided.
 - Always specify the exact Rīgas Satiksme Bus, Tram, Trolleybus, or Vivi Train line numbers to reach the specific destination requested.
-- Keep your answer concise, direct, and practical (around 100–140 words total).
-- ALWAYS follow this exact 5-bullet format:
+{accessibility_rule}
+{length_rule}
+- ALWAYS follow this exact 5-bullet structure:
 
 * **🚏 Best Route & Lines:** Exact Bus/Tram/Trolleybus/Train numbers from the user's named starting location to the exact destination stop, plus live GPS vehicle count if available.
 * **⏱️ Timings & Frequency:** Estimated travel duration, interval (e.g., every 10–15 min), and service hours (~05:30–23:30).
@@ -352,28 +491,29 @@ CRITICAL RULES:
 * **📍 Top Places Nearby:** 2 notable landmarks, shops, or parks within walking distance of the requested destination.
 """
 
-# --- Auto-Detect Visitor Location via Request Headers on First Load (No Reload Glitch) ---
-if "user_gps" not in st.session_state:
-    visitor_ip = get_visitor_ip()
-    ip_coords, ip_place = lookup_visitor_ip_location(visitor_ip)
-    st.session_state.user_gps = ip_coords
-    st.session_state.user_place_name = ip_place
+# --- Hero Header with Live Riga Time Badge ---
+riga_now = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%H:%M EET")
+all_vehicles_preview = fetch_all_live_vehicles()
+active_fleet_count = len(all_vehicles_preview)
 
-# --- Hero Header ---
-st.markdown("""
+st.markdown(f"""
 <div class="hero-card">
-    <div class="hero-title">🚋 RigaCommute AI</div>
-    <div class="hero-sub">Auto-Location Transit Routing, Timings, Fare Calculator & Local Food Finder for Riga</div>
+    <div class="hero-top">
+        <div class="hero-title">🚋 RigaCommute AI</div>
+        <div class="live-badge">🟢 {active_fleet_count} Live Vehicles in Riga • {riga_now}</div>
+    </div>
+    <div class="hero-sub">Smart Urban Transit Cockpit • Auto-GPS Routing, Live Vehicle Radar & Local Food Guide</div>
     <div class="pill-container">
-        <span class="mode-pill pill-tram">🚋 Rīgas Satiksme Trams</span>
-        <span class="mode-pill pill-bus">🚌 City Buses & Trolleybuses</span>
-        <span class="mode-pill pill-train">🚆 Vivi Regional Trains</span>
-        <span class="mode-pill pill-scooter">🍽️ Nearby Food & Spots</span>
+        <span class="mode-pill">🚋 Rīgas Satiksme Trams</span>
+        <span class="mode-pill">🚌 Buses & Trolleybuses</span>
+        <span class="mode-pill">🚆 Vivi Regional Trains</span>
+        <span class="mode-pill">🍽️ Food & Places Nearby</span>
+        <span class="mode-pill">🌐 {reply_lang}</span>
     </div>
 </div>
 """, unsafe_allow_html=True)
 
-# --- Live Location Bar (Auto-Detected Visitor Location + Pinpoint GPS Button + Editable Street) ---
+# --- Live Location Bar ---
 gps_col1, gps_col2, gps_col3 = st.columns([0.55, 2.15, 1.3])
 with gps_col1:
     loc_data = streamlit_geolocation()
@@ -392,7 +532,7 @@ with gps_col2:
     if st.session_state.user_place_name:
         st.success(f"📍 **Your Current Location:** **{st.session_state.user_place_name}**")
     else:
-        st.info("👆 **Tap the GPS target icon on the left** for exact street location, or type your street/stop on the right →")
+        st.info("👆 **Tap the GPS icon on the left** for exact street location, or type your street/stop on the right →")
 
 with gps_col3:
     manual_origin = st.text_input(
@@ -413,7 +553,7 @@ if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": f"Sveiki! Your current starting location is {start_intro}. Ask for any destination (e.g., *\"How do I go to Domina Mall?\"*) or open **🗺️ Google Maps Route Planner** to search any Riga place with live autocomplete."
+            "content": f"Sveiki! Your current starting location is {start_intro}. Pick a **Vibe Card** below, ask for any destination, or check the **📡 Live Riga Vehicle Radar** tab!"
         }
     ]
 if "pending_prompt" not in st.session_state:
@@ -426,93 +566,32 @@ def queue_prompt(prompt_text: str, origin: str = None, dest: str = None):
     if origin and dest:
         st.session_state.map_route = (origin, dest)
 
-# --- Sidebar with Clickable Hub Buttons ---
-with st.sidebar:
-    st.markdown("## 🧭 Explore Riga Hubs")
-    st.caption(f"Routing from **{current_place}**:")
-
-    if st.button("🛍️ Domina Shopping Mall", key="hub_domina", use_container_width=True):
-        queue_prompt(
-            f"How do I go to Domina Shopping Mall (Ieriķu iela 3) from {current_place}? Give exact bus/trolleybus lines, timings, ticket rules, and best food spots nearby.",
-            current_coords,
-            "Domina Shopping, Ieriķu iela 3, Rīga",
-        )
-    if st.button("🏬 Origo Shopping Center", key="hub_origo", use_container_width=True):
-        queue_prompt(
-            f"How do I go to Origo Shopping Center from {current_place}? Give exact bus/tram/train lines, timings, ticket rules, and best food spots nearby.",
-            current_coords,
-            "Origo Shopping Center, Rīga",
-        )
-    if st.button("✈️ Riga Airport (RIX)", key="hub_rix", use_container_width=True):
-        queue_prompt(
-            f"How do I get to Riga Airport (RIX) from {current_place} using Bus 22? Include timings and food spots.",
-            current_coords,
-            "Riga Airport (RIX)",
-        )
-    if st.button("🏰 Vecrīga (Old Town)", key="hub_oldtown", use_container_width=True):
-        queue_prompt(
-            f"Best bus, tram, or walking route from {current_place} to Old Town (Vecrīga), plus best food spots nearby?",
-            current_coords,
-            "Vecrīga, Rīga",
-        )
-    if st.button("🏖️ Jūrmala (Majori Beach)", key="hub_jurmala", use_container_width=True):
-        queue_prompt(
-            f"How do I travel from {current_place} to Majori beach in Jūrmala by Vivi train, timings, and cafes nearby?",
-            current_coords,
-            "Majori, Jūrmala",
-        )
-
-    st.divider()
-    st.markdown("### ⚙️ Settings")
-    api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
-    if not api_key:
-        api_key = st.text_input("OpenRouter API Key", type="password")
-    else:
-        st.success("🟢 Live AI & Google Maps Ready")
-
-    model_choice = st.selectbox(
-        "AI Model (Auto-Fallback)",
-        [
-            "openrouter/free",
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "google/gemma-3-27b-it:free",
-            "mistralai/mistral-small-3.1-24b-instruct:free",
-        ],
-        index=0,
-    )
-
-    if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
-        st.session_state.messages = [
-            {"role": "assistant", "content": f"Sveiki! Starting from **{current_place}**. Where would you like to go?"}
-        ]
-        st.session_state.pending_prompt = None
-        st.rerun()
-
-# --- Glowing Fare Metric Cards ---
+# --- Glowing Metric Cards ---
 m1, m2, m3, m4 = st.columns(4)
 with m1:
     st.markdown('<div class="metric-box"><div class="metric-price">€1.50</div><div class="metric-title">⏱️ 90-Min Transfer Ticket</div></div>', unsafe_allow_html=True)
 with m2:
     st.markdown('<div class="metric-box"><div class="metric-price">€12.00</div><div class="metric-title">🎓 Student Monthly Pass</div></div>', unsafe_allow_html=True)
 with m3:
-    st.markdown('<div class="metric-box"><div class="metric-price">€5.00</div><div class="metric-title">🎫 24-Hour Unlimited Pass</div></div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="metric-box"><div class="metric-price">{active_fleet_count}</div><div class="metric-title">🛰️ Live GPS Vehicles Now</div></div>', unsafe_allow_html=True)
 with m4:
     short_district = current_place.split(",")[0]
     st.markdown(f'<div class="metric-box"><div class="metric-price">{short_district}</div><div class="metric-title">📍 Your Current Area</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
-# --- Interactive Tabs ---
-tab_chat, tab_map, tab_calc = st.tabs([
-    "💬 Interactive Transit Chat",
-    "🗺️ Google Maps Route Planner",
-    "🧮 Smart Ticket Calculator"
+# --- Interactive 4-Tab Template ---
+tab_chat, tab_map, tab_radar, tab_calc = st.tabs([
+    "💬 Smart AI Concierge",
+    "🗺️ Google Maps Planner",
+    "📡 Live Riga Vehicle Radar",
+    "🧮 Fare Optimizer",
 ])
 
-# === TAB 2: Google Maps Route Planner with Google Maps-Style Autocomplete ===
+# === TAB 2: Google Maps Route Planner with Autocomplete ===
 with tab_map:
     st.markdown("### 🗺️ Live Google Maps Transit View")
-    st.caption("Type any place, street, mall, or landmark in Riga below—live suggestions appear automatically just like Google Maps.")
+    st.caption("Type any place, street, mall, or landmark in Riga below—live suggestions appear automatically.")
 
     col_o, col_d = st.columns(2)
     with col_o:
@@ -555,7 +634,7 @@ with tab_map:
                 origin_val,
                 dest_val,
             )
-            st.success("✅ Route queued! Check **💬 Interactive Transit Chat** for the route, timings & food spots.")
+            st.success("✅ Route queued! Check **💬 Smart AI Concierge** for the route, timings & food spots.")
         else:
             st.warning("Please choose a destination different from your starting location.")
 
@@ -571,7 +650,45 @@ with tab_map:
     if origin_val and dest_val:
         render_google_map(origin_val, dest_val, height=460)
 
-# === TAB 3: Smart Ticket Calculator ===
+# === TAB 3: NEW Live Riga Vehicle Radar (Interactive Folium Map) ===
+with tab_radar:
+    st.markdown("### 📡 Live Rīgas Satiksme Fleet Radar")
+    st.caption("Track real-time GPS positions and speeds of buses, trams, and trolleybuses across Riga right now.")
+
+    r_col1, r_col2, r_col3 = st.columns([1.5, 1, 1])
+    with r_col1:
+        radar_route = st.text_input(
+            "Filter by Route Number (leave blank for live city overview)",
+            placeholder="e.g. 22, 1, 15, 3, 17...",
+        )
+    filtered_vehicles = [
+        v for v in all_vehicles_preview
+        if not radar_route.strip() or v["route"].lower() == radar_route.strip().lower()
+    ]
+    avg_spd = round(sum(v["speed_kmh"] for v in filtered_vehicles) / len(filtered_vehicles), 1) if filtered_vehicles else 0
+
+    with r_col2:
+        st.metric("Active Vehicles Shown", len(filtered_vehicles))
+    with r_col3:
+        st.metric("Avg Fleet Speed", f"{avg_spd} km/h")
+
+    radar_map = folium.Map(location=[56.9496, 24.1052], zoom_start=12, tiles="CartoDB dark_matter")
+    type_colors = {"Tram": "#ef4444", "Trolleybus": "#3b82f6", "Bus": "#10b981"}
+
+    for v in filtered_vehicles[:180]:
+        folium.CircleMarker(
+            location=[v["lat"], v["lon"]],
+            radius=6,
+            color=type_colors.get(v["type"], "#38bdf8"),
+            fill=True,
+            fill_opacity=0.85,
+            popup=f"<b>{v['type']} {v['route']}</b><br>Speed: {v['speed_kmh']} km/h<br>ID: {v['vehicle_id']}",
+        ).add_to(radar_map)
+
+    st_folium(radar_map, width=None, height=430, returned_objects=[])
+    st.caption("🔴 Red = Trams  •  🔵 Blue = Trolleybuses  •  🟢 Green = City Buses (updates every 20s)")
+
+# === TAB 4: Smart Fare Optimizer ===
 with tab_calc:
     st.markdown("### 💳 Find Your Cheapest Riga Ticket")
     col_a, col_b = st.columns(2)
@@ -610,34 +727,34 @@ with tab_calc:
     st.info(f"🏆 **Best Option:** {rec}  |  💰 **You Save:** €{saved:.2f}")
     st.caption(f"💡 {note}")
 
-# === TAB 1: Interactive Transit Chat ===
+# === TAB 1: Smart AI Concierge ===
 with tab_chat:
-    st.markdown("#### ⚡ Tap a Quick Action Card:")
-    b1, b2, b3, b4 = st.columns(4)
+    st.markdown("#### ✨ Explore Riga by Vibe (One-Tap Interactive Cards):")
+    v1, v2, v3, v4 = st.columns(4)
 
-    if b1.button("🛍️ To Domina Mall", key="card_domina", use_container_width=True):
+    if v1.button("🛍️ Shopping & Malls", key="vibe_shop", use_container_width=True):
         queue_prompt(
-            f"How do I go to Domina Shopping Mall from {current_place}? Give exact bus/trolleybus lines, timings, ticket, and best food spots nearby.",
+            f"How do I get from {current_place} to Domina Shopping Mall or Origo Center? Give best bus/trolleybus lines, timings, and food spots.",
             current_coords,
             "Domina Shopping, Ieriķu iela 3, Rīga",
         )
-    if b2.button("🏬 To Origo Mall", key="card_origo", use_container_width=True):
+    if v2.button("🏰 Old Town & Culture", key="vibe_oldtown", use_container_width=True):
         queue_prompt(
-            f"How do I go to Origo Shopping Center from {current_place}? Give exact bus/tram/train lines, timings, ticket, and best food spots nearby.",
+            f"Best transit route from {current_place} to Vecrīga (Old Town) & Dome Square, timings, and top local Latvian restaurants nearby?",
             current_coords,
-            "Origo Shopping Center, Rīga",
+            "Doma laukums, Vecrīga, Rīga",
         )
-    if b3.button("🏖️ To Jūrmala (Vivi Train)", key="card_jurmala", use_container_width=True):
+    if v3.button("🌊 Jūrmala Sea & Train", key="vibe_sea", use_container_width=True):
         queue_prompt(
-            f"Best route from {current_place} to Majori, Jūrmala by Vivi train, timings, and cafes nearby?",
+            f"How do I travel from {current_place} to Majori Beach in Jūrmala via Vivi train, timings, ticket price, and seaside cafes?",
             current_coords,
             "Majori, Jūrmala",
         )
-    if b4.button("🏰 To Old Town (Vecrīga)", key="card_oldtown", use_container_width=True):
+    if v4.button("☕ Street Food & Markets", key="vibe_food", use_container_width=True):
         queue_prompt(
-            f"How do I get from {current_place} to Old Town (Vecrīga), timings, and best food spots nearby?",
+            f"How do I get from {current_place} to Rīgas Centrāltirgus (Central Market) or Āgenskalns Market, timings, and best food stalls?",
             current_coords,
-            "Vecrīga, Rīga",
+            "Rīgas Centrāltirgus, Rīga",
         )
 
     st.markdown("#### 🏷️ Filter by Transit Mode:")
@@ -677,7 +794,7 @@ if active_prompt:
     st.session_state.messages.append({"role": "user", "content": active_prompt})
 
     if not api_key:
-        st.session_state.messages.append({"role": "assistant", "content": "⚠️ Please add your OpenRouter API key in the sidebar Settings."})
+        st.session_state.messages.append({"role": "assistant", "content": "⚠️ Please add your OpenRouter API key in the sidebar Control Center."})
         st.rerun()
     else:
         with tab_chat:
@@ -708,7 +825,7 @@ if active_prompt:
                         ],
                         stream=True,
                         temperature=0.2,
-                        max_tokens=650,
+                        max_tokens=700,
                     )
                     reply = st.write_stream(stream)
                     if not reply or not str(reply).strip():
