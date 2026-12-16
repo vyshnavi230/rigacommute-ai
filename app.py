@@ -301,7 +301,7 @@ with st.sidebar:
     else:
         st.success("🟢 Live AI & Google Maps Ready")
 
-   model_choice = st.selectbox(
+    model_choice = st.selectbox(
         "AI Speed Mode",
         [
             "google/gemma-4-26b-a4b-it:free",
@@ -310,7 +310,7 @@ with st.sidebar:
             "openai/gpt-4o-mini",
         ],
         index=0,
-        help="Free fast models with live GPS tool calling support."
+        help="Free fast models with live GPS tool calling support.",
     )
 
     if st.button("🔄 Reset Chat History", key="reset_btn", use_container_width=True):
@@ -497,27 +497,26 @@ with tab_chat:
                         {"role": "user", "content": final_prompt},
                     ]
 
-                    # Step 1: Check if live Rīgas Satiksme GPS data is needed
-                    if model_choice != "openrouter/free":
-                        first_resp = client.chat.completions.create(
-                            model=model_choice,
-                            messages=api_messages,
-                            tools=LIVE_TOOLS,
-                            tool_choice="auto",
-                            temperature=0.1,
-                        )
-                        assistant_msg = first_resp.choices[0].message
+                    # Step 1: Fetch live Rīgas Satiksme GPS data for the requested route
+                    first_resp = client.chat.completions.create(
+                        model=model_choice,
+                        messages=api_messages,
+                        tools=LIVE_TOOLS,
+                        tool_choice="auto",
+                        temperature=0.1,
+                    )
+                    assistant_msg = first_resp.choices[0].message
 
-                        if assistant_msg.tool_calls:
-                            api_messages.append(assistant_msg)
-                            for tc in assistant_msg.tool_calls:
-                                args = json.loads(tc.function.arguments)
-                                live_info = get_live_route_status(args.get("route_number", ""))
-                                api_messages.append({
-                                    "role": "tool",
-                                    "tool_call_id": tc.id,
-                                    "content": json.dumps(live_info),
-                                })
+                    if assistant_msg.tool_calls:
+                        api_messages.append(assistant_msg)
+                        for tc in assistant_msg.tool_calls:
+                            args = json.loads(tc.function.arguments)
+                            live_info = get_live_route_status(args.get("route_number", ""))
+                            api_messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc.id,
+                                "content": json.dumps(live_info),
+                            })
 
                     # Step 2: Stream final 4-part response immediately
                     stream = client.chat.completions.create(
