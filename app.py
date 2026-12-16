@@ -18,42 +18,72 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Live Place Autocomplete Search (Like Google Maps Search Box, Filtered to Latvia) ---
-def search_riga_places(searchterm: str) -> list[tuple[str, str]]:
-    """Queries OpenStreetMap Nominatim as the user types to return matching Riga/Latvia places."""
+# --- Google Maps-Style Instant Autocomplete (Photon API biased to Riga, Latvia — Zero API Key) ---
+def google_style_place_autocomplete(searchterm: str) -> list[tuple[str, str]]:
+    """
+    Returns instant Google Maps-style place suggestions as the user types:
+    '📍 Place Name — Street, District, Rīga'
+    """
     if not searchterm or len(searchterm.strip()) < 2:
         return [
-            ("Domina Shopping, Ieriķu iela 3, Rīga", "Domina Shopping, Ieriķu iela 3, Rīga"),
-            ("Origo Shopping Center, Stacijas laukums 2, Rīga", "Origo Shopping Center, Stacijas laukums 2, Rīga"),
-            ("Akropole Alfa, Brīvības gatve 372, Rīga", "Akropole Alfa, Brīvības gatve 372, Rīga"),
-            ("Riga International Airport (RIX), Mārupe", "Riga International Airport (RIX), Latvia"),
-            ("Vecrīga (Old Town), Rīga", "Vecrīga, Rīga"),
+            ("📍 Domina Shopping — Ieriķu iela 3, Purvciems, Rīga", "Domina Shopping, Ieriķu iela 3, Rīga"),
+            ("📍 Origo Shopping Center — Stacijas laukums 2, Centrs, Rīga", "Origo Shopping Center, Stacijas laukums 2, Rīga"),
+            ("📍 Akropole Alfa — Brīvības gatve 372, Teika, Rīga", "Akropole Alfa, Brīvības gatve 372, Rīga"),
+            ("📍 Akropole Rīga — Latgales iela 257, Ķengarags, Rīga", "Akropole Rīga, Latgales iela 257, Rīga"),
+            ("📍 Riga International Airport (RIX) — Mārupes novads", "Riga International Airport (RIX), Latvia"),
+            ("📍 Vecrīga (Old Town) — Doma laukums, Rīga", "Doma laukums, Vecrīga, Rīga"),
         ]
+
     try:
-        url = "https://nominatim.openstreetmap.org/search"
+        # Photon API is built for fast search-as-you-type autocomplete, biased to Riga coordinates
+        url = "https://photon.komoot.io/api/"
         params = {
             "q": searchterm.strip(),
-            "format": "json",
-            "countrycodes": "lv",  # Restrict results to Latvia
-            "viewbox": "23.90,57.08,24.35,56.85",  # Prioritize Riga bounding box
-            "limit": 6,
-            "addressdetails": 1,
+            "lat": 56.9496,
+            "lon": 24.1052,
+            "limit": 7,
+            "lang": "en",
         }
-        headers = {"User-Agent": "RigaCommuteAI/1.0"}
-        resp = requests.get(url, params=params, headers=headers, timeout=3)
+        resp = requests.get(url, params=params, timeout=3)
         if resp.status_code == 200:
-            results = []
-            for item in resp.json():
-                display = item.get("display_name", "")
-                # Shorten long Nominatim strings to clean "Name, Street, District, Rīga"
-                parts = [p.strip() for p in display.split(",") if p.strip()]
-                clean_label = ", ".join(parts[:4])
-                if clean_label:
-                    results.append((clean_label, clean_label))
-            return results if results else [(f"{searchterm}, Rīga", f"{searchterm}, Rīga")]
+            features = resp.json().get("features", [])
+            suggestions = []
+            seen = set()
+            for feat in features:
+                props = feat.get("properties", {})
+                # Keep results inside Latvia
+                if props.get("countrycode", "").upper() not in ("LV", ""):
+                    continue
+                name = props.get("name") or props.get("street") or ""
+                street = props.get("street", "")
+                housenumber = props.get("housenumber", "")
+                district = props.get("district") or props.get("suburb") or ""
+                city = props.get("city") or props.get("town") or "Rīga"
+
+                street_part = f"{street} {housenumber}".strip()
+                details = [p for p in [street_part, district, city] if p and p.lower() != name.lower()]
+                sub_text = ", ".join(dict.fromkeys(details))
+
+                if name and sub_text:
+                    label = f"📍 {name} — {sub_text}"
+                    value = f"{name}, {sub_text}"
+                elif name:
+                    label = f"📍 {name}, {city}"
+                    value = f"{name}, {city}"
+                else:
+                    continue
+
+                if value not in seen:
+                    seen.add(value)
+                    suggestions.append((label, value))
+
+            if suggestions:
+                return suggestions
     except Exception:
         pass
-    return [(f"{searchterm}, Rīga", f"{searchterm}, Rīga")]
+
+    fallback_val = f"{searchterm.strip()}, Rīga"
+    return [(f"📍 {fallback_val}", fallback_val)]
 
 # --- Reverse Geocoding: Converts Raw Coordinates into Exact Riga Street & Neighborhood Name ---
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -503,17 +533,17 @@ tab_chat, tab_map, tab_calc = st.tabs([
     "🧮 Smart Ticket Calculator"
 ])
 
-# === TAB 2: Google Maps Route Planner with Live Autocomplete Search Box ===
+# === TAB 2: Google Maps Route Planner with Google Maps-Style Autocomplete ===
 with tab_map:
     st.markdown("### 🗺️ Live Google Maps Transit View")
-    st.caption("Start typing any street, mall, station, or cafe in Riga into the Destination box to get live place suggestions.")
+    st.caption("Type any place, street, mall, or landmark in Riga below—live suggestions appear automatically just like Google Maps.")
 
     col_o, col_d = st.columns(2)
     with col_o:
         st.markdown("**📍 Your Starting Location**")
         origin_mode = st.selectbox(
             "Starting Point",
-            [f"📍 My Current Location ({current_place})", "Type Custom Starting Place..."],
+            [f"📍 My Current Location ({current_place})", "🔍 Search Another Starting Place..."],
             label_visibility="collapsed",
         )
         if origin_mode.startswith("📍 My Current Location"):
@@ -521,21 +551,23 @@ with tab_map:
             origin_display = current_place
         else:
             typed_origin = st_searchbox(
-                search_riga_places,
-                placeholder="Type starting street or stop in Riga...",
+                google_style_place_autocomplete,
+                placeholder="Search starting street, stop, or landmark...",
                 default=current_place,
-                key="origin_autocomplete",
+                clear_on_submit=False,
+                key="origin_gmaps_box",
             )
             origin_val = typed_origin or current_coords
             origin_display = typed_origin or current_place
 
     with col_d:
-        st.markdown("**🏁 Destination (Auto-Suggests Places as You Type)**")
+        st.markdown("**🏁 Choose Destination (Type to Auto-Suggest)**")
         selected_dest = st_searchbox(
-            search_riga_places,
-            placeholder="Start typing destination (e.g., Domina, Akropole, Āgenskalns...)",
+            google_style_place_autocomplete,
+            placeholder="Search Riga destination (e.g., Domina, Akropole, Āgenskalns, Jugla...)",
             default="Domina Shopping, Ieriķu iela 3, Rīga",
-            key="dest_autocomplete",
+            clear_on_submit=False,
+            key="dest_gmaps_box",
         )
         dest_val = selected_dest or "Domina Shopping, Ieriķu iela 3, Rīga"
 
